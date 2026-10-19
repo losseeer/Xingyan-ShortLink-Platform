@@ -1,0 +1,173 @@
+version: 1
+requirement_id: REQ-004
+title: 渠道动态路由与中间页
+as_of: '2026-10-19'
+source_summary: docs/DESIGN.md 6.2 / 2.1 + 定位卡 v0.1 + 现有验收脚本
+positioning_context: read
+coverage:
+- dimension: actor
+  priority: P0
+  status: explicit
+  value:
+  - 客户管理员
+  - 购票用户
+  - 平台运营者
+  evidence:
+  - source: docs/DESIGN.md 6.2 / 2.1
+    excerpt: 服务端动态路由只负责'选定第一个目标 + 决定是否需要中间页'
+- dimension: goal
+  priority: P0
+  status: explicit
+  value: 让同一个短码在不同容器里落到不同的购票入口，同时保留可回退的简单形态
+  evidence:
+  - source: 定位卡 v0.1
+    excerpt: do_now / do_not 与 constraints
+- dimension: trigger
+  priority: P0
+  status: explicit
+  value:
+  - 购票用户携带特定 User-Agent 访问短链
+  - 客户更新链接的路由规则
+  evidence:
+  - source: docs/DESIGN.md 6.2 / 2.1
+    excerpt: 服务端动态路由只负责'选定第一个目标 + 决定是否需要中间页'
+- dimension: main_flow
+  priority: P0
+  status: explicit
+  value:
+  - 读取 link_route 中的 route_json.rules 快照
+  - 按 priority 升序逐条匹配 UA 与容器特征
+  - 命中第一条后按 target 类型决定响应形态
+  - target 为 h5 时返回 302 到目标地址
+  - target 为 app_scheme 或 wx_urllink 时返回 200 中间页
+  - '中间页携带本次 xy_click_id，响应头 Cache-Control: no-store'
+  evidence:
+  - source: docs/DESIGN.md 6.2 / 2.1
+    excerpt: 服务端动态路由只负责'选定第一个目标 + 决定是否需要中间页'
+- dimension: acceptance
+  priority: P0
+  status: inferred
+  value: 见 acceptance_criteria
+  evidence:
+  - source: 现有验收脚本 + 定位卡
+    excerpt: 原验收是 accept-m2-35 的 UA 重放脚本，本轮抽象成可读断言
+  reason: 原验收是 accept-m2-35 的 UA 重放脚本，本轮抽象成可读断言
+  confidence: 0.85
+- dimension: data
+  priority: P0
+  status: explicit
+  value:
+    inputs:
+    - short_code
+    - User-Agent
+    - Referer
+    outputs:
+    - HTTP 状态码
+    - Location 或中间页 HTML
+    entities:
+    - RouteRule
+    - LinkRoute
+    retention: 规则随链接保留；中间页不落库
+  evidence:
+  - source: docs/DESIGN.md 4.2
+    excerpt: 核心表结构与字段清单
+- dimension: exception
+  priority: P0
+  status: explicit
+  value:
+  - 规则引用残缺目标
+  - 特征表配置错误
+  evidence:
+  - source: docs/DESIGN.md 6.2：中间页由前端完成唤起失败降级
+    excerpt: Scheme 唤起后 setTimeout 内 visibilitychange 未触发则跳 H5
+- dimension: permission
+  priority: P0
+  status: explicit
+  value:
+  - 只有该租户的管理员可以修改本租户链接的规则
+  - 跳转面读取规则不需要认证
+  evidence:
+  - source: docs/DESIGN.md 9.4
+    excerpt: 管理 API 租户 Key；跳转接口无鉴权
+- dimension: preconditions
+  priority: P1
+  status: explicit
+  value:
+  - 链接已签发
+  - 特征表与规则已配置且通过校验
+  evidence:
+  - source: docs/DESIGN.md 6.2 / 2.1
+    excerpt: 服务端动态路由只负责'选定第一个目标 + 决定是否需要中间页'
+- dimension: alternate_flow
+  priority: P1
+  status: explicit
+  value:
+  - 无规则命中
+  - 一键回退
+  evidence:
+  - source: docs/DESIGN.md 6.2 / 2.1
+    excerpt: 服务端动态路由只负责'选定第一个目标 + 决定是否需要中间页'
+- dimension: non_functional
+  priority: P1
+  status: explicit
+  value:
+  - 规则匹配在 jump 内完成，不增加额外网络往返
+  - 中间页不得被缓存：Cache-Control 必须为 no-store
+  evidence:
+  - source: docs/DESIGN.md 1.3
+    excerpt: SLO 表：可用性 / 延迟 / 丢失率
+- dimension: interface
+  priority: P1
+  status: explicit
+  value: 见 docs/DESIGN.md 7.1 / 7.2
+  evidence:
+  - source: docs/DESIGN.md 7.2
+    excerpt: 管理面内部 REST，前缀 /api/v1
+- dimension: dependency
+  priority: P1
+  status: explicit
+  value:
+  - REQ-003 跳转主路径
+  evidence:
+  - source: docs/DESIGN.md 6.2 / 2.1
+    excerpt: 服务端动态路由只负责'选定第一个目标 + 决定是否需要中间页'
+- dimension: glossary
+  priority: P2
+  status: explicit
+  value:
+  - 中间页
+  - 规则快照
+  evidence:
+  - source: 定位卡 v0.1
+    excerpt: 术语表：租户 / 短码 / 归因回传 / 有效点击 / 疑似刷量
+- dimension: trace
+  priority: P2
+  status: explicit
+  value: DESIGN 6.2/2.1 + 定位卡 do_now
+  evidence:
+  - source: DESIGN 6.2/2.1 + 定位卡 do_now
+    excerpt: DESIGN 6.2/2.1 + 定位卡 do_now
+- dimension: risk
+  priority: P2
+  status: explicit
+  value:
+  - 容器特征随平台版本变化导致误判
+  evidence:
+  - source: docs/DESIGN.md 6.2 / 2.1
+    excerpt: 服务端动态路由只负责'选定第一个目标 + 决定是否需要中间页'
+- dimension: test_notes
+  priority: P2
+  status: explicit
+  value:
+  - 空数据场景不适用：无规则时走 AC-032 的默认分支
+  - 重复操作：规则保存为整体替换，同一份规则重复提交结果相同，不产生第二条快照
+  - 未登录场景不适用：规则接口经网关鉴权，无签名请求在网关被拒（见 REQ-001 AC-002）
+  - 中间页的"唤起失败降级"由前端 setTimeout + visibilitychange 实现，需在真机微信内手工验证一次
+  evidence:
+  - source: rules/default_rules.yaml DEF-015
+    excerpt: 不适用的标准场景必须写明原因
+questions: []
+skipped: []
+defaults_applied: []
+conflicts: []
+ready_for_modeling: true

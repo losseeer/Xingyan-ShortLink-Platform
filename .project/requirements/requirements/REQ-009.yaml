@@ -1,0 +1,163 @@
+id: REQ-009
+title: 数据合规与生命周期
+version: v0.1
+status: draft
+type: functional
+priority: must
+user_story: 作为平台运营者，我要能对客户说"你给我的点击数据我只用来出统计，180 天后自动删，你让我删我就删"，而不是等出事再补文档。
+actors:
+  - 平台运营者
+  - 客户管理员
+  - 购票用户
+  - 监管或客户的安全审查人
+goal: 让个人信息的收集、保存、删除都有可执行的边界与可查的证据
+value: 接真实客户的前置条件；也是"数据敢收"的底线
+source: 定位卡 data_sensitivity/compliance + DESIGN 9.6 + 用户回答（PIPL 基本合规）
+preconditions:
+  - 已与客户签署数据处理协议
+  - 用于哈希的盐已生成并妥善保管
+triggers:
+  - 点击事件写入明细
+  - 客户提出删除或导出请求
+  - 到达每日清理时间
+main_flow:
+  - 入口处对 IP 做加盐 SHA-256，明文 IP 不落盘
+  - 只保留省/市粒度的地理信息，不保留精确坐标
+  - 明细按 click_time 保留 180 天
+  - 每日清理任务删除超过保留期的明细
+  - 客户提出删除请求时，按 tenant_id 删除其明细与聚合
+  - 客户提出导出请求时，导出该租户的可读格式数据
+alternate_flows:
+  - name: 盐轮换
+    when: 每日轮换时间到达
+    steps:
+      - 新写入使用新盐
+      - 旧盐保留至对应明细过期，保证历史行仍可校验
+      - 同一 IP 在轮换前后得到不同哈希，不做跨天关联
+exception_flows:
+  - name: 删除请求指向不存在的租户
+    when: tenant_id 不存在
+    steps:
+      - 返回 404
+      - 不执行任何删除
+  - name: 清理任务失败
+    when: ClickHouse 或 MySQL 不可达
+    steps:
+      - 记录失败原因与已删除行数
+      - 指标 xsl_retention_cleanup_total{result="fail"} 加一
+      - 次日重试，不跳过
+  - name: 导出请求超出范围
+    when: 请求包含其他租户的标识或超过 180 天
+    steps:
+      - 返回 400
+      - 不生成部分文件
+data:
+  inputs:
+    - tenant_id
+    - 删除或导出请求
+    - 明文 IP（仅在内存中）
+  outputs:
+    - ip_hash
+    - 删除行数与执行时间
+    - 导出文件
+  entities:
+    - ClickEvent
+    - ClickStatMinute
+    - RetentionJob
+  retention: 明细 180 天；聚合永久；操作记录 180 天
+permission:
+  - 只有平台运营者可以执行删除与导出
+  - 客户只能请求删除，不能直接操作数据库
+  - 审查人可以查看保留期配置与最近一次清理记录
+non_functional:
+  - 删除请求在 24 小时内完成，并向客户返回执行结果
+  - 日志中不得出现明文 IP 与完整 origin_url
+acceptance_criteria:
+  - id: AC-080
+    scenario: happy_path
+    requirement_id: REQ-009
+    given: 一次点击已写入明细
+    when: 查询该行的 ip_hash 字段
+    then:
+      - 值为 64 位十六进制字符串
+      - 全表不存在与该行对应的明文 IP
+  - id: AC-081
+    scenario: other
+    requirement_id: REQ-009
+    given: 盐在 00:00 轮换
+    when: 同一 IP 在轮换前后各点击一次
+    then:
+      - 两行的 ip_hash 不相等
+      - 两行都不等于该 IP 的明文，也不等于它的无盐 SHA-256
+  - id: AC-082
+    scenario: happy_path
+    requirement_id: REQ-009
+    given: 租户 A 提出删除本租户全部点击数据
+    when: 运营者确认执行
+    then:
+      - 24 小时内该租户明细行数为 0
+      - 看板上该租户历史数字变为 0
+      - 租户 B 的行数不变
+  - id: AC-083
+    scenario: permission_denied
+    requirement_id: REQ-009
+    given: 租户 A 的管理员
+    when: 请求导出包含租户 B 标识的数据
+    then:
+      - 返回 400
+      - 不生成任何文件
+  - id: AC-084
+    scenario: boundary
+    requirement_id: REQ-009
+    given: 明细中存在 181 天前的行
+    when: 每日清理任务运行
+    then:
+      - 这些行被删除
+      - 180 天内的行一条不少
+  - id: AC-085
+    scenario: network_failure
+    requirement_id: REQ-009
+    given: ClickHouse 不可达
+    when: 清理任务运行
+    then:
+      - 记录失败原因与已删除行数
+      - 指标 result=fail 加一
+      - 次日再次运行
+out_of_scope:
+  - 等保测评与审计报告
+  - 数据跨境传输
+  - 用户端 Cookie 同意管理
+dependencies:
+  - REQ-006 明细表
+  - 与客户签署的数据处理协议
+assumptions:
+  - 试点期客户接受"明细 180 天、聚合永久"的默认保留期
+  - 盐保存在部署环境的凭据文件中，不引入独立 KMS
+open_questions:
+  - 客户是否要求数据驻留在其指定的地域；当前按单台云主机所在地处理
+risks:
+  - description: 明文 IP 通过应用日志或错误堆栈泄漏
+    level: high
+    mitigation: 日志脱敏规则覆盖跳转与消费两条链路，验收用 grep 全量日志
+    probe: 打 100 次点击后检索日志中的 IP 形态字符串
+  - description: 删除只删了明细，聚合表仍可反推出个体行为
+    level: medium
+    mitigation: 删除动作同时清理该租户的分钟聚合
+    probe: 删除后查聚合表，确认该租户无残留行
+test_notes:
+  - 重复操作：同一删除请求重复提交，第二次返回 200 且行数仍为 0
+  - 空数据：租户没有任何明细时，删除请求返回 200 且删除行数为 0，不报错
+  - 未登录场景不适用：本需求只对运营者开放
+glossary:
+  - term: 加盐哈希
+    definition: 对 IP 拼接每日轮换的随机盐后做 SHA-256，用于频控与去重，不可反推
+  - term: 保留期
+    definition: 明细可被查询的最长时间，超过后由任务删除
+trace:
+  source: 定位卡 compliance/data_sensitivity + DESIGN 9.6
+  source_type: document
+  related: [REQ-005, REQ-006, REQ-007]
+  realization: []
+updated_at: 2026-10-19
+history:
+  - v0.1

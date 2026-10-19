@@ -1,0 +1,219 @@
+version: 1
+as_of: 2026-10-19
+coverage:
+  - dimension: users
+    priority: P0
+    status: explicit
+    value: [organizer_client, public]
+    evidence:
+      - source: "用户回答（2026-10-19）：'准备接真实客户'"
+        excerpt: "未来可能给 1–2 家真实主办方使用"
+      - source: "docs/DESIGN.md 1.1"
+        excerpt: "主办方多渠道同时投放时，无法量化'哪个渠道带来多少点击、多少购票转化'"
+    reason: "真实客户是主办方，短链的访问者是购票公众；两者都在 users 中。"
+  - dimension: scale
+    priority: P1
+    status: explicit
+    value: "1-2 家客户，合计日点击 ≤ 1 万"
+    evidence:
+      - source: "用户回答（2026-10-19）：'万级/日'"
+        excerpt: "两家客户合计日点击 1 万以内，峰值几百 QPS"
+    reason: "试点规模，不是公开注册产品。"
+  - dimension: charging
+    priority: P0
+    status: explicit
+    value: false
+    evidence:
+      - source: "用户回答（2026-10-19）：'免费试点'"
+        excerpt: "先免费给 1–2 家跑，不收钱也不承诺 SLA"
+    reason: "无付费合同，因此不触发合同违约与计费义务。"
+  - dimension: data
+    priority: P0
+    status: explicit
+    value: "链接元数据 + 点击明细（加盐 IP 哈希、UA、Referer、click_id）+ 订单归因（order_id、金额、渠道）"
+    evidence:
+      - source: "用户回答（2026-10-19）：'PIPL 基本合规'"
+        excerpt: "IP 加盐哈希、保留期、隐私声明、客户告知"
+      - source: "docs/DESIGN.md 4.2 / 9.6"
+        excerpt: "明文 IP 不落盘；ClickHouse 明细保留 180 天，聚合数据永久"
+    reason: "真实客户流量意味着真实个人信息进入链路，与'全模拟数据'的旧口径不同。"
+  - dimension: data_sensitivity
+    priority: P0
+    status: explicit
+    value: personal
+    evidence:
+      - source: "docs/DESIGN.md 9.6"
+        excerpt: "入口处加盐 SHA-256（盐每日轮换）；地理解析在内存中完成仅存省/市"
+      - source: "用户回答（2026-10-19）：'PIPL 基本合规'"
+        excerpt: "真实点击数据（IP、UA、订单归因）"
+    reason: "加盐哈希后的 IP、设备标识与点击行为仍属个人信息，但未到敏感个人信息。"
+  - dimension: compliance
+    priority: P0
+    status: explicit
+    value: medium
+    evidence:
+      - source: "用户回答（2026-10-19）：'PIPL 基本合规'"
+        excerpt: "按 PIPL 基本义务做，不追求等保"
+    reason: "要履行告知、最小必要、保留期与删除义务，但无等保或行业监管要求。"
+  - dimension: criticality
+    priority: P0
+    status: explicit
+    value: medium
+    evidence:
+      - source: "用户回答（2026-10-19）：'真丢钱'"
+        excerpt: "开票/官宣那天短链挂了就是丢单，必须有当日可恢复与降级手段"
+      - source: "docs/DESIGN.md 1.1"
+        excerpt: "用户从'看到演出信息'到'完成购票'需要复制、切换 App、搜索，路径过长导致意向用户在跳转环节大量流失"
+    reason: "单客户开票窗口内丢单是真实商业损失，但可通过临时改发长链人工兜底，且无合同罚则，因此不是 high。"
+  - dimension: delivery
+    priority: P1
+    status: explicit
+    value: cloud
+    evidence:
+      - source: "用户回答（2026-10-19）：'一台云主机'"
+        excerpt: "单台云主机，docker compose 照旧，月预算几百元"
+    reason: "客户需要公网可达与真证书，家庭宽带抖动会直接变成客户可见故障。"
+  - dimension: stage
+    priority: P1
+    status: explicit
+    value: mvp
+    evidence:
+      - source: "README 当前状态"
+        excerpt: "M1 全部完成；M2 进行中；M3 十格全部收口；M4 已于 2026-10-15 定范围开工"
+      - source: "用户回答（2026-10-19）：'准备接真实客户'"
+        excerpt: "免费试点"
+    reason: "功能完整度已过 MVP，但从未对真实客户上线，按交付状态仍是 mvp。"
+  - dimension: maintenance
+    priority: P2
+    status: explicit
+    value: "10-15h/week"
+    evidence:
+      - source: "用户回答（2026-10-19）：'10–15h/周'"
+        excerpt: "能承担故障处理但不接受天天救火"
+      - source: "docs/DESIGN.md 第十章"
+        excerpt: "节奏按业余时间（每周 10-15h）估算"
+  - dimension: budget
+    priority: P2
+    status: explicit
+    value: "单台云主机 + 域名备案，月支出数百元"
+    evidence:
+      - source: "用户回答（2026-10-19）：'一台云主机'"
+        excerpt: "月预算几百元"
+  - dimension: form
+    priority: P1
+    status: explicit
+    value: "多租户 SaaS：短链跳转面 + 管理 API + 客户只读看板"
+    evidence:
+      - source: "docs/DESIGN.md 3.1 / 7.1 / 7.2"
+        excerpt: "数据面 302 跳转；管理面内部 REST；主办方看板三页只读视图"
+      - source: "用户回答（2026-10-19）：'准备接真实客户'"
+        excerpt: "客户要能自己看数据"
+    reason: "形态不变，但看板从'演示视图'变成'客户交付物'。"
+  - dimension: regulation
+    priority: P0
+    status: explicit
+    value: "PIPL 基本义务；网站 ICP 备案"
+    evidence:
+      - source: "用户回答（2026-10-19）：'PIPL 基本合规'"
+        excerpt: "隐私声明、数据可删除"
+      - source: "docs/DESIGN.md 9.6"
+        excerpt: "本项目全程使用脚本生成的模拟流量数据"
+    reason: "旧文档的'不采集真实个人信息'前提已失效，备案主体与隐私声明从可选变为必需。"
+  - dimension: downtime
+    priority: P1
+    status: inferred
+    value: "开票窗口内目标可用性 99.9%/月，单次中断 < 5 分钟；无合同 SLA"
+    evidence:
+      - source: "用户回答（2026-10-19）：'真丢钱'"
+        excerpt: "开票/官宣那天短链挂了就是丢单"
+      - source: "docs/DESIGN.md 1.3"
+        excerpt: "跳转接口可用性目标 99.9%"
+    reason: "免费试点不背合同罚则，但开票窗口的丢单风险要求当日可恢复；99.9% 是可承诺的量级，不等于合同 SLA。"
+    confidence: 0.7
+  - dimension: data_loss
+    priority: P1
+    status: inferred
+    value: "点击明细与订单归因不可丢；丢失将破坏对账，视为事故"
+    evidence:
+      - source: "docs/DESIGN.md 1.3"
+        excerpt: "ClickEvent 丢失率 < 0.01%"
+      - source: "用户回答（2026-10-19）：'真丢钱'"
+        excerpt: "客户按归因数据评估渠道效果"
+    reason: "免费试点没有赔付，但归因数据是客户继续使用的理由；丢失等于产品价值消失。"
+    confidence: 0.75
+  - dimension: enterprise
+    priority: P1
+    status: explicit
+    value: false
+    evidence:
+      - source: "用户回答（2026-10-19）：'1–2 家真实主办方'"
+        excerpt: "免费试点"
+    reason: "无企业采购流程、SSO 或私有化要求。"
+  - dimension: contractual_obligation
+    priority: P1
+    status: explicit
+    value: false
+    evidence:
+      - source: "用户回答（2026-10-19）：'免费试点'"
+        excerpt: "不收钱也不承诺 SLA"
+    reason: "无合同，因此不产生违约与赔付义务；但口头承诺仍会影响客户信任。"
+  - dimension: audit_required
+    priority: P1
+    status: explicit
+    value: false
+    evidence:
+      - source: "用户回答（2026-10-19）：'PIPL 基本合规'"
+        excerpt: "不追求等保"
+    reason: "不要求审计报告或等保测评；操作留痕仍作为运维基线保留。"
+  - dimension: auth
+    priority: P1
+    status: inferred
+    value: "管理面 HMAC/API Key；客户看板必须登录（现状缺失，属上线阻断项）"
+    evidence:
+      - source: "docs/DESIGN.md 9.1"
+        excerpt: "看板只读统计无需凭据即可访问"
+      - source: "用户回答（2026-10-19）：'准备接真实客户'"
+        excerpt: "客户会看到自己与其他客户的聚合数字"
+    reason: "免费试点也涉及客户经营数据；匿名可读在有人可访问入口的前提下不可接受。"
+    confidence: 0.8
+  - dimension: experience
+    priority: P2
+    status: inferred
+    value: "客户自己打开看板即可读懂，不需要你在旁边解释"
+    evidence:
+      - source: "用户回答（2026-10-19）：'准备接真实客户'"
+        excerpt: "客户要能自己看数据"
+      - source: "docs/DESIGN.md 第十章 M3"
+        excerpt: "Vue 主办方看板（链接列表 / 渠道漏斗 / 有效·疑似刷量双指标）"
+    reason: "客户交付物与演示视图的差别在于可自助理解。"
+    confidence: 0.7
+  - dimension: rewrite
+    priority: P2
+    status: undecided
+    value: avoid
+    evidence:
+      - source: "用户回答（2026-10-19）：'当作真正的重设计'"
+        excerpt: "不受现有实现约束，先给一套理想定位/需求/方案"
+    reason: "允许结论冲突，但未要求推倒重写；默认演进现有实现。"
+    review_trigger: "重设计结论指出现有拓扑无法在 10-15h/周内运维，且改造代价高于重建。"
+  - dimension: i18n
+    priority: P2
+    status: missing
+    value: null
+    evidence: []
+    reason: "无第二语言客户证据，按 D-P2-I18N 默认不实现。"
+questions: []
+skipped:
+  - dimension: enterprise
+    reason: "已由用户明确回答为 false，不适用企业级约束；不计入默认值。"
+defaults_applied:
+  - dimension: i18n
+    value: false
+    rule_id: D-P2-I18N
+    reason: "没有第二语言用户证据时不实现国际化。"
+    review_trigger: "出现明确的第二语言客户或市场。"
+  - dimension: rewrite
+    value: avoid
+    rule_id: D-P2-REWRITE
+    reason: "优先演进现有实现，除非证据表明无法安全迁移。"
+    review_trigger: "重设计结论指出现有拓扑无法在维护预算内运维，且改造代价高于重建。"

@@ -1,0 +1,124 @@
+version: 1
+as_of: '2026-10-19'
+project: 星演宣发短链平台（重定位：1–2 家主办方免费试点）
+positioning_context: read
+positioning_ref: .project/positioning/current.yaml
+positioning_fields_read:
+- summary
+- constraints
+- glossary
+summary: 按定位卡 v0.1 重切 10 个能力域；覆盖签发、跳转、路由、防刷、事件、归因、看板、合规与可运维基线。
+requirements:
+- id: REQ-001
+  title: 客户接入与租户隔离
+  version: v0.1
+  status: draft
+  priority: must
+  source: 定位卡 v0.1 do_now（看板鉴权）+ DESIGN 6.1/9.4
+  file: requirements/REQ-001.yaml
+  gate: pass
+  order: 1
+- id: REQ-002
+  title: 短链签发与域名治理
+  version: v0.1
+  status: draft
+  priority: must
+  source: 定位卡 do_now（公开可用）+ DESIGN 5.1/4.1/9.2/9.5
+  file: requirements/REQ-002.yaml
+  gate: pass
+  order: 2
+- id: REQ-003
+  title: 短链跳转与缓存降级
+  version: v0.1
+  status: draft
+  priority: must
+  source: 定位卡 criticality + DESIGN 5.2/8.2/8.3 + README 模块职责
+  file: requirements/REQ-003.yaml
+  gate: pass
+  order: 3
+- id: REQ-004
+  title: 渠道动态路由与中间页
+  version: v0.1
+  status: draft
+  priority: should
+  source: DESIGN 2.1/6.2 + 定位卡 do_now（公网可用）
+  file: requirements/REQ-004.yaml
+  gate: pass
+  order: 4
+- id: REQ-005
+  title: 频控与疑似刷量标记
+  version: v0.1
+  status: draft
+  priority: must
+  source: 定位卡 do_not（验证码不做）+ DESIGN 5.3/6.4 + DEVELOPMENT_PLAN 二-D
+  file: requirements/REQ-005.yaml
+  gate: pass
+  order: 5
+- id: REQ-006
+  title: 点击事件落库与分钟聚合
+  version: v0.1
+  status: draft
+  priority: must
+  source: DESIGN 6.3/8.4 + README 模块职责 + 定位卡 data_loss
+  file: requirements/REQ-006.yaml
+  gate: pass
+  order: 6
+- id: REQ-007
+  title: 归因回传与订单对账
+  version: v0.1
+  status: draft
+  priority: should
+  source: DESIGN 6.3/6.4 + README M3-03/M3-04 + 定位卡 do_now
+  file: requirements/REQ-007.yaml
+  gate: pass
+  order: 7
+- id: REQ-008
+  title: 客户看板
+  version: v0.1
+  status: draft
+  priority: must
+  source: 定位卡 do_now（看板鉴权）+ DESIGN 7.2/10 章 M3
+  file: requirements/REQ-008.yaml
+  gate: pass
+  order: 8
+- id: REQ-009
+  title: 数据合规与生命周期
+  version: v0.1
+  status: draft
+  priority: must
+  source: 定位卡 data_sensitivity/compliance + DESIGN 9.6 + 用户回答（PIPL 基本合规）
+  file: requirements/REQ-009.yaml
+  gate: pass
+  order: 9
+- id: REQ-010
+  title: 可运维基线：备份、告警与降级演练
+  version: v0.1
+  status: draft
+  priority: must
+  source: 定位卡 constraints（备份/监控/维护预算）+ DESIGN 8.3/8.5
+  file: requirements/REQ-010.yaml
+  gate: pass
+  order: 10
+open_questions:
+- 告警接收渠道选 IM 还是短信，取决于是否愿意为短信付费
+- 客户可接受的误拦比例尚未量化；当前按"宁可少放不可超放"处理
+- 客户是否要求数据驻留在其指定的地域；当前按单台云主机所在地处理
+- 客户是否需要"同一长 URL + 同渠道复用同一条短码"，当前按每次新建处理
+- 客户是否需要"链接到期自动 410"，当前只有手动停用
+- 客户是否需要把看板嵌入其内部系统，当前按独立页面处理
+- 客户的订单系统能否提供 click_id；若不能，只能退化为按时间窗与渠道粗对
+- 小程序 URL Link 依赖微信开放平台能力，个人主体无法申请，试点期先用 Scheme + H5 兜底
+- 明细保留 180 天后是否需要归档到对象存储，取决于客户是否会查半年前数据
+- 若客户要求把看板嵌入其内部系统，登录方式需要重新设计（当前按独立页面处理）
+warnings:
+- 三张卡依赖 M4 未交付的能力（REQ-005 的 risk_flags、REQ-008 的 bot 档、REQ-010 的告警），验收前需先完成 M4-02/03/04。
+- REQ-009 在现有仓库里只有设计没有实现，属于新增工作量，不能按'已完成'计入。
+counts:
+  total: 10
+  by_status:
+    draft: 10
+  by_priority:
+    must: 8
+    should: 2
+  gate_passed: 10
+  gate_pending: 0

@@ -1,0 +1,194 @@
+version: 1
+requirement_id: REQ-006
+title: 点击事件落库与分钟聚合
+as_of: '2026-10-19'
+source_summary: docs/DESIGN.md 6.3 / 8.4 + 定位卡 v0.1 + 现有验收脚本
+positioning_context: read
+coverage:
+- dimension: actor
+  priority: P0
+  status: explicit
+  value:
+  - 购票用户
+  - 平台运营者
+  - 客户管理员
+  evidence:
+  - source: docs/DESIGN.md 6.3 / 8.4
+    excerpt: event_id（点击级 UUID）+ ClickHouse ReplacingMergeTree 去重，Kafka at-least-once
+- dimension: goal
+  priority: P0
+  status: explicit
+  value: 把每一次点击可靠地变成一条可查询的明细，并按分钟聚合成看板能直接读的数
+  evidence:
+  - source: 定位卡 v0.1
+    excerpt: do_now / do_not 与 constraints
+- dimension: trigger
+  priority: P0
+  status: explicit
+  value:
+  - jump 投递一条点击事件
+  - Kafka 不可达，事件落入本地 WAL
+  - 分钟边界到达，聚合任务写入分钟表
+  evidence:
+  - source: docs/DESIGN.md 6.3 / 8.4
+    excerpt: event_id（点击级 UUID）+ ClickHouse ReplacingMergeTree 去重，Kafka at-least-once
+- dimension: main_flow
+  priority: P0
+  status: explicit
+  value:
+  - jump 生成 event_id 与 click_id 后投递到 Kafka
+  - producer 按大小或时间攒批发送
+  - consumer 批量拉取，按 event_id 去重后写入 click_event
+  - ClickHouse 以 async_insert 方式落盘
+  - 分钟任务把明细聚合成 click_stat_minute
+  - 消费成功后提交 offset
+  evidence:
+  - source: docs/DESIGN.md 6.3 / 8.4
+    excerpt: event_id（点击级 UUID）+ ClickHouse ReplacingMergeTree 去重，Kafka at-least-once
+- dimension: acceptance
+  priority: P0
+  status: inferred
+  value: 见 acceptance_criteria
+  evidence:
+  - source: 现有验收脚本 + 定位卡
+    excerpt: 原验收是 accept-m1-09，本轮把它拆成正常/兜底/幂等三组断言
+  reason: 原验收是 accept-m1-09，本轮把它拆成正常/兜底/幂等三组断言
+  confidence: 0.85
+- dimension: data
+  priority: P0
+  status: explicit
+  value:
+    inputs:
+    - event_id
+    - click_id
+    - short_code
+    - tenant_id
+    - click_time
+    - ip_hash
+    - user_agent
+    - device_type
+    - os
+    - risk_flags
+    - risk_score
+    - http_status
+    outputs:
+    - click_event 行
+    - click_stat_minute 行
+    entities:
+    - ClickEvent
+    - ClickStatMinute
+    retention: 明细 180 天，分钟聚合永久
+  evidence:
+  - source: docs/DESIGN.md 4.2
+    excerpt: 核心表结构与字段清单
+- dimension: exception
+  priority: P0
+  status: explicit
+  value:
+  - ClickHouse 写入失败
+  - 重复事件
+  - 事件体构造失败
+  evidence:
+  - source: docs/DESIGN.md 8.3：Kafka 挂时本地 WAL 暂存，恢复后重放
+    excerpt: K 段：停 19s，348 击 → WAL 348 行 → 明细 348 行，lag 归零
+- dimension: permission
+  priority: P0
+  status: explicit
+  value:
+  - 事件写入只允许消费端执行，客户与运营者都不能直接写明细
+  - 客户只能通过看板接口读聚合，不直接读明细
+  evidence:
+  - source: docs/DESIGN.md 9.4
+    excerpt: 管理 API 租户 Key；跳转接口无鉴权
+- dimension: preconditions
+  priority: P1
+  status: explicit
+  value:
+  - 跳转路径已产生点击事件
+  - 消费端与 ClickHouse 可用
+  evidence:
+  - source: docs/DESIGN.md 6.3 / 8.4
+    excerpt: event_id（点击级 UUID）+ ClickHouse ReplacingMergeTree 去重，Kafka at-least-once
+- dimension: alternate_flow
+  priority: P1
+  status: explicit
+  value:
+  - Kafka 不可达
+  - Kafka 恢复
+  evidence:
+  - source: docs/DESIGN.md 6.3 / 8.4
+    excerpt: event_id（点击级 UUID）+ ClickHouse ReplacingMergeTree 去重，Kafka at-least-once
+- dimension: non_functional
+  priority: P1
+  status: explicit
+  value:
+  - 端到端可见延迟 < 30 秒（正常链路实测 2 秒）
+  - 事件丢失率 < 0.01%
+  - 消费端追赶吞吐 > 20,000 events/s
+  evidence:
+  - source: docs/DESIGN.md 1.3
+    excerpt: SLO 表：可用性 / 延迟 / 丢失率
+- dimension: interface
+  priority: P1
+  status: missing
+  value: null
+  evidence: []
+  reason: 该需求没有对外 HTTP 接口，只有内部任务或运维脚本
+  rule_id: DEF-011
+  review_trigger: 需要被外部系统触发时，按 part_of 补一张接口需求
+- dimension: dependency
+  priority: P1
+  status: explicit
+  value:
+  - REQ-003 跳转
+  - click_event 表结构变更需走幂等迁移
+  evidence:
+  - source: docs/DESIGN.md 6.3 / 8.4
+    excerpt: event_id（点击级 UUID）+ ClickHouse ReplacingMergeTree 去重，Kafka at-least-once
+- dimension: glossary
+  priority: P2
+  status: explicit
+  value:
+  - WAL
+  - 分钟桶
+  evidence:
+  - source: 定位卡 v0.1
+    excerpt: 术语表：租户 / 短码 / 归因回传 / 有效点击 / 疑似刷量
+- dimension: trace
+  priority: P2
+  status: explicit
+  value: DESIGN 6.3/8.4 + 定位卡 data_loss
+  evidence:
+  - source: DESIGN 6.3/8.4 + 定位卡 data_loss
+    excerpt: DESIGN 6.3/8.4 + 定位卡 data_loss
+- dimension: risk
+  priority: P2
+  status: explicit
+  value:
+  - 批量写入失败但 offset 已提交，造成静默丢数
+  - WAL 磁盘写满导致点击事件无法兜底
+  evidence:
+  - source: docs/DESIGN.md 6.3 / 8.4
+    excerpt: event_id（点击级 UUID）+ ClickHouse ReplacingMergeTree 去重，Kafka at-least-once
+- dimension: test_notes
+  priority: P2
+  status: explicit
+  value:
+  - 空数据场景：新租户零点击时聚合表无行，看板应返回 0 而不是 500（见 REQ-008）
+  - 重复操作：同一 event_id 重复消费只保留一行（见 AC-052）
+  - 越权写入不适用：明细只由消费端写入，客户与运营者都没有写入口
+  - 未登录场景不适用：事件链没有用户会话，写入由服务身份完成
+  - 并发场景：两个 consumer 实例同时消费同一分区时，去重必须仍然成立
+  evidence:
+  - source: rules/default_rules.yaml DEF-015
+    excerpt: 不适用的标准场景必须写明原因
+questions: []
+skipped: []
+defaults_applied:
+- dimension: interface
+  value: 不新增外部接口，只描述内部行为
+  rule_id: DEF-011
+  reason: 过早固定接口形状会锁死实现
+  review_trigger: 需要被外部系统调用时补充接口需求
+conflicts: []
+ready_for_modeling: true

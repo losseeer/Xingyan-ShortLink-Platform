@@ -1,0 +1,166 @@
+version: 1
+as_of: 2026-10-19
+selections:
+  - id: SEL-001
+    area: language
+    choice: Java 17（编译 target），构建用 JDK 21
+    basis: user_choice
+    source_ref: README「前置条件」：JDK 21（或 17+）用于构建，编译 target 仍是 17
+    confidence: high
+    risk_level: low
+    note: 跟随现有栈，不是本轮新增决策
+    alternatives:
+      - name: 换 Kotlin 或 Go 重写
+        rejected_because: 与维护预算直接冲突，且现有模块已有可重跑的验收脚本
+        would_reconsider_when: 现有服务在试点中反复出现同类故障且无法在 Java 栈内修
+
+  - id: SEL-002
+    area: framework
+    choice: Spring Boot 3.3 模块化单体：gateway + admin + consumer 合并为一个部署单元，jump 独立
+    basis: constraint
+    source_ref: positioning.constraints.maintenance_budget（10-15h/week）+ constraints.architecture（不新增分布式组件）
+    decision_ref: ADR-001
+    locked_by_constraint: true
+    confidence: high
+    risk_level: medium
+    note: 保留模块边界与端口-适配器分层，合并只发生在部署层
+    alternatives:
+      - name: 维持 6 个独立进程
+        rejected_because: 单机 10 个容器的启停、日志与升级都要人工介入，直接吃掉维护预算
+        would_reconsider_when: 客户数超过 3 家或需要独立扩缩容某个面
+
+  - id: SEL-003
+    area: storage
+    choice: MySQL 8 单实例单库，承载租户/链接/路由/明细/分钟聚合
+    basis: constraint
+    source_ref: positioning.constraints.database（单一关系型库为事实源）
+    decision_ref: ADR-002
+    locked_by_constraint: true
+    confidence: high
+    cost_note: 复用现有云主机磁盘，无额外托管费用
+    risk_level: medium
+    note: 万级/日下 3.65M 行/年，MySQL 的写入与聚合能力有数量级余量
+    alternatives:
+      - name: 保留 ClickHouse + MySQL 双存储
+        rejected_because: 为一个数量级用不到的查询能力多养一个有状态的集群
+        would_reconsider_when: 单客户日点击 > 50 万（RT-002）
+      - name: 托管 PostgreSQL
+        rejected_because: 现有 schema、分片配置与验收脚本都绑在 MySQL 上，迁移收益不抵成本
+        would_reconsider_when: 需要跨区域只读副本
+
+  - id: SEL-004
+    area: queue
+    choice: Redis Stream（替代 Kafka），jump 生产、consumer 消费组消费
+    basis: constraint
+    source_ref: positioning.constraints.architecture（不新增分布式组件）
+    decision_ref: ADR-002
+    locked_by_constraint: true
+    confidence: medium
+    risk_level: medium
+    note: Redis 已经是跳转路径的既有依赖，不再单独为消息多养一个集群
+    revisit_when: 单日事件超过 50 万条或需要跨机房复制
+    alternatives:
+      - name: 保留 Kafka
+        rejected_because: 单机 KRaft 的运维面（磁盘、分区、重平衡）与 10k/日的事件量不匹配
+        would_reconsider_when: 需要多消费者组、事件回放窗口超过 7 天
+      - name: 同步直写 MySQL
+        rejected_because: 把数据库抖动直接传导到 302 路径，违背数据面独立原则
+        would_reconsider_when: 事件量降到可忽略且能接受同步写入
+
+  - id: SEL-005
+    area: cache
+    choice: Caffeine（L1）+ Redis（L2）两级缓存，保留 30s TTL 与 version 守卫
+    basis: requirement
+    source_ref: REQ-003 non_functional（P99 < 50ms、命中率 > 99.5%）
+    confidence: high
+    risk_level: low
+    note: 现有实现直接复用，不新增组件
+    alternatives:
+      - name: 只留 Redis
+        rejected_because: Redis 停机时跳转会退化为每次回源，8.3 演练已量到代价
+        would_reconsider_when: Redis 具备多副本且可用性达到单机内存级别
+
+  - id: SEL-006
+    area: auth
+    choice: 管理 API 用 HMAC（api_key + secret）；看板用一次性邮箱链接换 HttpOnly 会话
+    basis: requirement
+    source_ref: REQ-001 AC-005（未登录不得读到任何数字）
+    decision_ref: ADR-003
+    confidence: high
+    risk_level: medium
+    note: 不引入 OAuth/OIDC；客户数量少，一次性链接足够
+    alternatives:
+      - name: 看板复用 API Key
+        rejected_because: 把 HMAC secret 放进浏览器等于把写权限交给任何能打开页面的人
+        would_reconsider_when: 客户要求嵌入其内部系统做 SSO
+      - name: 账号密码
+        rejected_because: 需要找回、改密、锁定三条支线，与 1-2 家客户的规模不匹配
+        would_reconsider_when: 客户数 > 3 或需要多人长期使用
+
+  - id: SEL-007
+    area: deployment
+    choice: 单台云主机 + docker compose + nginx（443 受信证书）
+    basis: constraint
+    source_ref: positioning.constraints.deploy
+    locked_by_constraint: true
+    confidence: high
+    cost_note: 月支出数百元（主机 + 对象存储 + 域名）
+    risk_level: medium
+    note: 目标形态 4 个容器：nginx、app、jump、mysql/redis 各一
+    alternatives:
+      - name: Kubernetes
+        rejected_because: 单人维护一个 K8s 集群的成本高于它能解决的问题
+        would_reconsider_when: 需要多机弹性或客户要求独立环境
+
+  - id: SEL-008
+    area: observability
+    choice: Prometheus 指标 + 告警规则推送到 IM；结构化日志，敏感字段脱敏
+    basis: requirement
+    source_ref: REQ-010 AC-092（5 分钟内收到告警）
+    confidence: medium
+    risk_level: medium
+    note: 不引入 Alertmanager，规则由 cron 查询 PromQL 后推送，等价实现
+    revisit_when: 告警条数超过每天 20 条或需要静默/分组
+    alternatives:
+      - name: 只留日志
+        rejected_because: 10-15h/周的预算下没人会主动看日志，故障必须主动找人
+        would_reconsider_when: 接入托管告警服务
+
+  - id: SEL-009
+    area: frontend
+    choice: Vue 3 + Vite + ECharts，新增登录页与路由守卫
+    basis: user_choice
+    source_ref: sl-console-web/ 现状（README：按决定去掉 Element Plus，不引 TS/Pinia）
+    confidence: high
+    risk_level: low
+    note: 不新增组件库；登录页沿用现有样式变量
+    alternatives:
+      - name: 换成 React 或服务端渲染
+        rejected_because: 三页只读看板没有重写前端的理由
+        would_reconsider_when: 页面数量翻倍或需要复杂交互
+
+  - id: SEL-010
+    area: testing
+    choice: JUnit + jqwik 属性测试 + 活体测试，任务级 E2E 用 bash 验收脚本
+    basis: user_choice
+    source_ref: DEVELOPMENT_PLAN「工程约定」测试分层
+    confidence: high
+    risk_level: low
+    note: 新增断言优先补进现有 accept-*.sh，而不是另建一套框架
+    alternatives:
+      - name: 引入 Testcontainers
+        rejected_because: compose 栈本身就是被测拓扑，再起一套等于测两个环境
+        would_reconsider_when: 需要隔离的多版本中间件矩阵
+
+  - id: SEL-011
+    area: build
+    choice: Maven 多模块 + npm 构建静态前端，镜像由宿主构建产物 + JRE 一层组成
+    basis: user_choice
+    source_ref: Makefile（make verify / make images / make web）
+    confidence: high
+    risk_level: low
+    note: 合并部署后镜像数量从 4 个降为 2 个（app、jump）
+    alternatives:
+      - name: 引入 CI 自动构建镜像
+        rejected_because: 单人对单机，CI 的收益在"防止忘记跑测试"，而验收脚本已经承担这一职责
+        would_reconsider_when: 出现第二个开发者

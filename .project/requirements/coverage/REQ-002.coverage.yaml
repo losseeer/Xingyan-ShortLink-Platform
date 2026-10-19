@@ -1,0 +1,184 @@
+version: 1
+requirement_id: REQ-002
+title: 短链签发与域名治理
+as_of: '2026-10-19'
+source_summary: docs/DESIGN.md 5.1 / 9.2 / 9.5 + 定位卡 v0.1 + 现有验收脚本
+positioning_context: read
+coverage:
+- dimension: actor
+  priority: P0
+  status: explicit
+  value:
+  - 客户管理员
+  - 客户系统（调用方）
+  - 平台运营者
+  - 购票用户
+  evidence:
+  - source: docs/DESIGN.md 5.1 / 9.2 / 9.5
+    excerpt: 短链接生成流程：池内码由 CSPRNG 生成；origin_url 强制 https 或命中备案白名单
+- dimension: goal
+  priority: P0
+  status: explicit
+  value: 把"长 URL + 渠道身份"稳定地变成一条可分发、可追溯的短链
+  evidence:
+  - source: 定位卡 v0.1
+    excerpt: do_now / do_not 与 constraints
+- dimension: trigger
+  priority: P0
+  status: explicit
+  value:
+  - 客户系统调用创建链接接口
+  - 客户在管理入口提交自定义短码
+  evidence:
+  - source: docs/DESIGN.md 5.1 / 9.2 / 9.5
+    excerpt: 短链接生成流程：池内码由 CSPRNG 生成；origin_url 强制 https 或命中备案白名单
+- dimension: main_flow
+  priority: P0
+  status: explicit
+  value:
+  - 接收 origin_url、channel_id、campaign_id、promoter_id 与可选的自定义短码
+  - 校验 origin_url 为 https 且命中星演域或客户备案白名单
+  - 校验 tenant 配额未用尽
+  - 从短码池取一个未使用的码，或占用自定义码
+  - 按 status=0 → weight 降序 → 域名字典序选出生效域名
+  - 在一个事务内写 short_link 与 link_route，并写 outbox 事件
+  - 返回 short_url（https://<domain>/<code>）与 short_code
+  evidence:
+  - source: docs/DESIGN.md 5.1 / 9.2 / 9.5
+    excerpt: 短链接生成流程：池内码由 CSPRNG 生成；origin_url 强制 https 或命中备案白名单
+- dimension: acceptance
+  priority: P0
+  status: inferred
+  value: 见 acceptance_criteria
+  evidence:
+  - source: 现有验收脚本 + 定位卡
+    excerpt: 本轮首次把'配额''自定义码''选域'合到同一张卡的验收里
+  reason: 本轮首次把'配额''自定义码''选域'合到同一张卡的验收里
+  confidence: 0.85
+- dimension: data
+  priority: P0
+  status: explicit
+  value:
+    inputs:
+    - origin_url
+    - channel_id
+    - campaign_id
+    - promoter_id
+    - custom_code
+    - tenant_id（由网关注入）
+    outputs:
+    - short_code
+    - short_url
+    - domain
+    - created_at
+    entities:
+    - ShortLink
+    - LinkRoute
+    - DomainPool
+    - CodePool
+    - Outbox
+    retention: 链接元数据保留至租户注销后 180 天
+  evidence:
+  - source: docs/DESIGN.md 4.2
+    excerpt: 核心表结构与字段清单
+- dimension: exception
+  priority: P0
+  status: explicit
+  value:
+  - 目标地址不在白名单
+  - 配额用尽
+  - 短码池水位过低
+  evidence:
+  - source: docs/DESIGN.md 9.2：白名单外进入人工审核，校验在创建时执行
+    excerpt: 校验在创建时执行并绑定域名：跳转时不再动态解析 URL
+- dimension: permission
+  priority: P0
+  status: explicit
+  value:
+  - 只有持有效凭据的租户可以创建链接，且只能创建到自己的 tenant_id
+  - 平台运营者可以封禁域名，但不能代替客户创建链接而不留痕
+  evidence:
+  - source: docs/DESIGN.md 9.4
+    excerpt: 管理 API 租户 Key；跳转接口无鉴权
+- dimension: preconditions
+  priority: P1
+  status: explicit
+  value:
+  - 租户已开通且凭据有效
+  - 域名池中至少有一个 status=0 的域名
+  evidence:
+  - source: docs/DESIGN.md 5.1 / 9.2 / 9.5
+    excerpt: 短链接生成流程：池内码由 CSPRNG 生成；origin_url 强制 https 或命中备案白名单
+- dimension: alternate_flow
+  priority: P1
+  status: explicit
+  value:
+  - 使用自定义短码
+  - 域名池读不到
+  evidence:
+  - source: docs/DESIGN.md 5.1 / 9.2 / 9.5
+    excerpt: 短链接生成流程：池内码由 CSPRNG 生成；origin_url 强制 https 或命中备案白名单
+- dimension: non_functional
+  priority: P1
+  status: explicit
+  value:
+  - 创建接口 P99 < 100ms（单实例、目标负载 10 QPS）
+  - 短码在租户内唯一，全平台不重复
+  - 签发失败不得静默返回成功：响应中没有 short_code 即视为失败
+  evidence:
+  - source: docs/DESIGN.md 1.3
+    excerpt: SLO 表：可用性 / 延迟 / 丢失率
+- dimension: interface
+  priority: P1
+  status: explicit
+  value: 见 docs/DESIGN.md 7.1 / 7.2
+  evidence:
+  - source: docs/DESIGN.md 7.2
+    excerpt: 管理面内部 REST，前缀 /api/v1
+- dimension: dependency
+  priority: P1
+  status: explicit
+  value:
+  - REQ-001 租户与凭据
+  - REQ-003 跳转（验收依赖）
+  evidence:
+  - source: docs/DESIGN.md 5.1 / 9.2 / 9.5
+    excerpt: 短链接生成流程：池内码由 CSPRNG 生成；origin_url 强制 https 或命中备案白名单
+- dimension: glossary
+  priority: P2
+  status: explicit
+  value:
+  - 短码池
+  - 域名池
+  evidence:
+  - source: 定位卡 v0.1
+    excerpt: 术语表：租户 / 短码 / 归因回传 / 有效点击 / 疑似刷量
+- dimension: trace
+  priority: P2
+  status: explicit
+  value: 定位卡 do_now（公网可用）+ DESIGN 5.1/9.2/9.5
+  evidence:
+  - source: 定位卡 do_now（公网可用）+ DESIGN 5.1/9.2/9.5
+    excerpt: 定位卡 do_now（公网可用）+ DESIGN 5.1/9.2/9.5
+- dimension: risk
+  priority: P2
+  status: explicit
+  value:
+  - 白名单校验只做前缀匹配可被 https://星演域.evil.com 绕过
+  evidence:
+  - source: docs/DESIGN.md 5.1 / 9.2 / 9.5
+    excerpt: 短链接生成流程：池内码由 CSPRNG 生成；origin_url 强制 https 或命中备案白名单
+- dimension: test_notes
+  priority: P2
+  status: explicit
+  value:
+  - 空数据场景不适用：创建动作必然产生一条记录
+  - 并发场景见 AC-011，两个请求同时占用同一自定义码只允许一个成功
+  evidence:
+  - source: rules/default_rules.yaml DEF-015
+    excerpt: 不适用的标准场景必须写明原因
+questions: []
+skipped: []
+defaults_applied: []
+conflicts: []
+ready_for_modeling: true

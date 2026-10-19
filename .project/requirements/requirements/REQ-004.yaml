@@ -1,0 +1,151 @@
+id: REQ-004
+title: 渠道动态路由与中间页
+version: v0.1
+status: draft
+type: functional
+priority: should
+user_story: 作为客户，我在抖音和微信里投同一条物料，希望点开时分别走 App 或小程序，而不是都落到一个通用 H5；作为平台运营者，我希望这套判断出错时能一键退回纯 302。
+actors:
+  - 客户管理员
+  - 购票用户
+  - 平台运营者
+goal: 让同一个短码在不同容器里落到不同的购票入口，同时保留可回退的简单形态
+value: 提高从点击到购票页的到位率，减少"点开发现不是我要的页面"的流失
+source: DESIGN 2.1/6.2 + 定位卡 do_now（公网可用）
+preconditions:
+  - 链接已签发
+  - 特征表与规则已配置且通过校验
+triggers:
+  - 购票用户携带特定 User-Agent 访问短链
+  - 客户更新链接的路由规则
+main_flow:
+  - 读取 link_route 中的 route_json.rules 快照
+  - 按 priority 升序逐条匹配 UA 与容器特征
+  - 命中第一条后按 target 类型决定响应形态
+  - target 为 h5 时返回 302 到目标地址
+  - target 为 app_scheme 或 wx_urllink 时返回 200 中间页
+  - "中间页携带本次 xy_click_id，响应头 Cache-Control: no-store"
+alternate_flows:
+  - name: 无规则命中
+    when: 所有规则的容器条件都不匹配
+    steps:
+      - 使用 origin_url 作为目标
+      - 返回 302，与 direct302 模式逐字符同形
+  - name: 一键回退
+    when: 运营者设置 XSL_JUMP_MODE=direct302
+    steps:
+      - 所有链接忽略规则，一律返回 302
+      - 重启后配置生效，不需要改数据库
+exception_flows:
+  - name: 规则引用残缺目标
+    when: 命中的规则 target_url 为空或时间窗格式非法
+    steps:
+      - 跳过该条规则，继续匹配下一条
+      - 指标 xsl_jump_route_rule_unusable_total{type} 加一
+  - name: 特征表配置错误
+    when: application.yml 中的特征表缺字段或取值不在词汇表内
+    steps:
+      - 应用启动失败并打印缺失项
+      - 不进入"启动成功但全部落到默认分支"的状态
+data:
+  inputs:
+    - short_code
+    - User-Agent
+    - Referer
+  outputs:
+    - HTTP 状态码
+    - Location 或中间页 HTML
+  entities:
+    - RouteRule
+    - LinkRoute
+  retention: 规则随链接保留；中间页不落库
+permission:
+  - 只有该租户的管理员可以修改本租户链接的规则
+  - 跳转面读取规则不需要认证
+non_functional:
+  - 规则匹配在 jump 内完成，不增加额外网络往返
+  - 中间页不得被缓存：Cache-Control 必须为 no-store
+acceptance_criteria:
+  - id: AC-030
+    scenario: happy_path
+    requirement_id: REQ-004
+    given: 链接配置了微信容器规则，目标为小程序 URL Link
+    when: 用微信 UA 访问短码
+    then:
+      - 返回 200
+      - 响应头 Cache-Control 为 no-store
+      - 页面中含本次 xy_click_id
+      - 指标 xsl_jump_route_target_total{kind="wx_urllink"} 加一
+  - id: AC-031
+    scenario: happy_path
+    requirement_id: REQ-004
+    given: 同一条链接配置了抖音规则，目标为 App Scheme
+    when: 用抖音 UA 访问短码
+    then:
+      - 返回 200 中间页
+      - 页面含唤起 Scheme 与 H5 兜底地址
+  - id: AC-032
+    scenario: boundary
+    requirement_id: REQ-004
+    given: 请求 UA 不匹配任何规则
+    when: 访问短码
+    then:
+      - 返回 302
+      - Location 与 direct302 模式下同一请求逐字符相同
+  - id: AC-033
+    scenario: permission_denied
+    requirement_id: REQ-004
+    given: 租户 A 的凭据
+    when: 尝试给租户 B 的链接写规则
+    then:
+      - 返回 404
+      - 租户 B 的规则快照不变
+  - id: AC-034
+    scenario: other
+    requirement_id: REQ-004
+    given: 提交的规则 priority 重复或 target 类型未知
+    when: 保存规则
+    then:
+      - 返回 400
+      - 链接的规则快照保持提交前的版本
+  - id: AC-035
+    scenario: network_failure
+    requirement_id: REQ-004
+    given: 特征表配置缺少 browser 取值
+    when: 启动 jump 实例
+    then:
+      - 进程启动失败
+      - 日志明确指出缺失的词汇表项
+out_of_scope:
+  - 根据地理位置或设备型号做路由
+  - 规则命中率的可视化
+  - 客户自定义 UA 特征表
+dependencies:
+  - REQ-003 跳转主路径
+assumptions:
+  - 客户投放渠道集中在微信、抖音、微博与普通浏览器四类
+open_questions:
+  - 小程序 URL Link 依赖微信开放平台能力，个人主体无法申请，试点期先用 Scheme + H5 兜底
+risks:
+  - description: 容器特征随平台版本变化导致误判
+    level: medium
+    mitigation: 默认落 H5，特征表可热更新并带版本号
+    probe: 用 13 条真实 UA 重放，逐条核对 device_type 与 os
+test_notes:
+  - 空数据场景不适用：无规则时走 AC-032 的默认分支
+  - 重复操作：规则保存为整体替换，同一份规则重复提交结果相同，不产生第二条快照
+  - 未登录场景不适用：规则接口经网关鉴权，无签名请求在网关被拒（见 REQ-001 AC-002）
+  - 中间页的"唤起失败降级"由前端 setTimeout + visibilitychange 实现，需在真机微信内手工验证一次
+glossary:
+  - term: 中间页
+    definition: 由服务端返回的 200 HTML，负责唤起 App 或小程序，失败时跳 H5
+  - term: 规则快照
+    definition: 管理面保存的规则编译后写入 link_route 的只读副本，跳转只读它
+trace:
+  source: DESIGN 6.2/2.1 + 定位卡 do_now
+  source_type: document
+  related: [REQ-003]
+  realization: []
+updated_at: 2026-10-19
+history:
+  - v0.1

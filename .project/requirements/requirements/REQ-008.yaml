@@ -1,0 +1,175 @@
+id: REQ-008
+title: 客户看板
+version: v0.1
+status: draft
+type: functional
+priority: must
+user_story: 作为客户管理员，我开完票第二天要自己看懂"哪条链接、哪个渠道带来了多少点击，其中多少是可疑的"，而不是让你截图发我。
+actors:
+  - 客户管理员
+  - 客户只读成员
+  - 未认证访问者
+  - 平台运营者
+goal: 让客户自助看到可信的聚合数字，且只看到自己的
+value: 客户能自己验证效果，才会继续投放；也是"数据敢收"的对外呈现
+source: 定位卡 do_now（看板鉴权）+ DESIGN 7.2/10 章 M3
+preconditions:
+  - 租户已开通
+  - 该租户已有至少一条链接或明确接受空状态
+triggers:
+  - 客户登录后打开看板页面
+  - 页面按选定时间窗请求统计接口
+main_flow:
+  - 客户通过一次性登录链接进入看板
+  - 前端按 24h / 7d 选项请求聚合接口
+  - 接口按 tenant_id 过滤，返回聚合值与查询耗时
+  - 页面渲染链接列表、渠道分布、双指标三块
+  - 页面上的每个数字都能在接口响应中找到同名字段
+alternate_flows:
+  - name: 时间窗超过上限
+    when: 请求 8 天以上的窗口
+    steps:
+      - 返回 400，错误码 SL-4103
+      - 提示改用对账工具查看长窗口
+exception_flows:
+  - name: 未登录或会话过期
+    when: 请求不带有效会话
+    steps:
+      - 页面跳转登录页
+      - 接口返回 401，不返回任何数字
+  - name: 跨租户
+    when: 会话属于租户 A，请求参数指向租户 B
+    steps:
+      - 返回 404
+      - 不返回租户 B 的任何字段
+  - name: 统计后端不可用
+    when: ClickHouse 不可达
+    steps:
+      - 返回 503，错误码 SL-5000
+      - 不返回 200 + 空数组
+  - name: 租户零数据
+    when: 该窗口内没有任何点击
+    steps:
+      - 返回 200
+      - pv、uv、valid_pv、bot_pv 均为 0，而不是 null
+data:
+  inputs:
+    - tenant_id
+    - from
+    - to
+    - granularity
+    - short_code
+  outputs:
+    - 链接列表与状态
+    - 渠道维度 pv/uv
+    - 时间序列
+    - 有效点击与疑似刷量
+    - meta.query_millis
+  entities:
+    - ClickStatMinute
+    - ShortLink
+  retention: 看板只读聚合，不落额外数据
+permission:
+  - 未登录用户不能读取任何统计接口
+  - 会话只能读本租户数据
+  - 平台运营者不以客户身份浏览数据，需走带审计的运维入口
+non_functional:
+  - 24h 与 7d 窗口单条接口 P99 < 100ms
+  - 窗口上限 8 天，超出直接 400
+  - 页面首屏不加载任何密钥或写权限凭据
+acceptance_criteria:
+  - id: AC-070
+    scenario: unauthenticated
+    requirement_id: REQ-008
+    given: 未登录的浏览器
+    when: 打开看板首页
+    then:
+      - 返回 302 跳转到登录页
+      - 该 HTML 响应体不含任何租户的链接或统计数字
+  - id: AC-071
+    scenario: happy_path
+    requirement_id: REQ-008
+    given: 租户有 100 次点击，其中 3 次被频控拦下
+    when: 打开 24h 视图
+    then:
+      - 页面显示 pv 100
+      - 显示有效点击 97
+      - 显示疑似刷量 3
+  - id: AC-072
+    scenario: boundary
+    requirement_id: REQ-008
+    given: 请求的时间窗为 30 天
+    when: 调用聚合接口
+    then:
+      - 返回 400，错误码 SL-4103
+      - 不执行全表扫描
+  - id: AC-073
+    scenario: empty_data
+    requirement_id: REQ-008
+    given: 租户在该窗口内没有任何点击
+    when: 调用聚合接口
+    then:
+      - 返回 200
+      - 四个指标均为 0
+  - id: AC-074
+    scenario: permission_denied
+    requirement_id: REQ-008
+    given: 会话属于租户 A
+    when: 请求中把 tenant 参数改成租户 B
+    then:
+      - 返回 404
+      - 响应中不含租户 B 的链接或数字
+  - id: AC-075
+    scenario: network_failure
+    requirement_id: REQ-008
+    given: ClickHouse 停止
+    when: 打开看板
+    then:
+      - 接口返回 503，错误码 SL-5000
+      - 页面显示"数据暂不可用"，不显示 0
+  - id: AC-076
+    scenario: other
+    requirement_id: REQ-008
+    given: 接口已返回一组统计数据
+    when: 用浏览器渲染页面并读取页面上的数字
+    then:
+      - 页面上每个数字与接口同名字段相等
+      - 页面绑定的字段路径都存在于响应中
+out_of_scope:
+  - 页面内计算占比与环比
+  - 自定义时间范围
+  - 导出 CSV
+  - 客户自定义报表
+dependencies:
+  - REQ-001 登录与租户隔离
+  - REQ-006 聚合表
+  - REQ-005 风险位
+assumptions:
+  - 三个页面足够覆盖试点期客户的问题，不做可配置仪表盘
+open_questions:
+  - 客户是否需要把看板嵌入其内部系统，当前按独立页面处理
+risks:
+  - description: 接口对但页面错，问题只有真人打开浏览器才看得见
+    level: high
+    mitigation: 验收必须包含渲染后 DOM 取值比对，而不只断言接口
+    probe: 故意改错一个字段路径，确认验收脚本变红
+  - description: 长窗口查询拖垮 ClickHouse
+    level: medium
+    mitigation: 窗口上限 8 天，超出返回 400
+    probe: 请求 30 天窗口，核对响应时间 < 50ms 且状态码为 400
+test_notes:
+  - 并发场景：多客户同时打开看板时，查询不得互相串租户（按 tenant_id 过滤）
+  - 重复操作：同一页面连续刷新 10 次，数字不得漂移
+glossary:
+  - term: 双指标
+    definition: 同时展示有效点击与疑似刷量两档，而不是只有一个总 pv
+  - term: 窗口
+    definition: 查询的左闭右开时间区间，按 click_time 过滤
+trace:
+  source: 定位卡 do_now（看板鉴权）+ DESIGN 7.2/10 章 M3
+  source_type: document
+  related: [REQ-001, REQ-005, REQ-006]
+  realization: []
+updated_at: 2026-10-19
+history:
+  - v0.1

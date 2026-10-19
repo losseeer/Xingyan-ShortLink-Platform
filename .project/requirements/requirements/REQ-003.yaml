@@ -1,0 +1,189 @@
+id: REQ-003
+title: 短链跳转与缓存降级
+version: v0.1
+status: draft
+type: functional
+priority: must
+user_story: 作为购票用户，我在抖音里点开一条短链，要立刻落到购票页，而不是看到白屏或错误页；作为客户，我不希望 Redis 或管理面出问题时跳转跟着一起挂。
+actors:
+  - 购票用户
+  - 客户管理员
+  - 平台运营者
+goal: 在公网把"点一下"稳定变成"到达购票页"，并让每一次跳转都带上可归因的标识
+value: 跳转是收入的唯一入口；这条路径失败，其他能力都没有意义
+source: 定位卡 criticality + DESIGN 5.2/8.2/8.3 + README 模块职责
+preconditions:
+  - 短链已签发且未被封禁、未过期
+  - 请求 Host 属于域名池中的已登记域名
+triggers:
+  - 购票用户访问 /{code} 或 /s/{code}
+  - 客户管理员封禁或停用一条链接
+main_flow:
+  - nginx 按 Host 匹配 server_name，未登记 Host 直接返回 444
+  - 请求转发到 jump 实例，按 Host + path 取出短码
+  - 依次查 Caffeine、Redis、link_route 表，命中即返回路由
+  - 生成本次点击的 xy_click_id（c + 雪花）
+  - 按白名单拼接归因参数，插入到目标 URL 的 # 片段之前
+  - 返回 302，Location 指向购票页
+  - 异步投递点击事件（见 REQ-006）
+alternate_flows:
+  - name: 冷码回源
+    when: 本地缓存与 Redis 均未命中
+    steps:
+      - 查 link_route 表拿到路由
+      - 回写 Redis 与 Caffeine
+      - 指标 xsl_jump_route_lookup_total{level="db"} 加一
+  - name: 配置变更广播
+    when: 管理面修改链接后发出 xsl:route:evict
+    steps:
+      - 两个 jump 实例各自清掉该短码的本地缓存
+      - 下一次请求重新加载路由
+exception_flows:
+  - name: 未知短码
+    when: 三个层级都查不到该码
+    steps:
+      - 返回 404
+      - 不生成 xy_click_id，不投递点击事件
+  - name: 链接被封禁
+    when: 链接状态为封禁
+    steps:
+      - 返回 403
+      - 仍生成 xy_click_id 并投递事件，标记为被拦
+  - name: 链接已过期
+    when: 链接状态为停用或超过有效期
+    steps:
+      - 返回 410
+      - 不生成 xy_click_id
+  - name: Redis 不可达
+    when: Redis 连接失败或超时
+    steps:
+      - 读取继续走 Caffeine 与 link_route 表
+      - 频控退化为进程内计数
+      - 返回 302，不返回 5xx
+      - 指标 xsl_jump_rate_limit_total{mode="local"} 加一
+data:
+  inputs:
+    - host
+    - short_code
+    - 客户端 IP（仅取 nginx 覆盖写入的 X-Real-IP）
+    - User-Agent
+    - Referer
+  outputs:
+    - HTTP 状态码
+    - Location
+    - xy_click_id
+  entities:
+    - LinkRoute
+    - ClickEvent
+  retention: 跳转本身不持久化请求体；点击事件按 REQ-009 的保留期处理
+permission:
+  - 跳转面不要求认证，公网可访问
+  - 被封禁的链接对所有人返回 403，不区分租户
+non_functional:
+  - 服务端处理 P99 < 50ms（判定负载 2000 QPS）
+  - 热码缓存命中率 > 99.5%
+  - Redis 停机期间跳转零 5xx，代价是单次耗时上升（实测 44ms → 560ms 可接受）
+acceptance_criteria:
+  - id: AC-020
+    scenario: happy_path
+    requirement_id: REQ-003
+    given: 一条有效链接，目标为 https://mock.ticketsales.test/buy#buy
+    when: 访问 http://xy1.test/{code}
+    then:
+      - 返回 302
+      - Location 以 https://mock.ticketsales.test/buy 开头
+      - Location 含 xy_click_id，且位于 #buy 之前
+  - id: AC-021
+    scenario: boundary
+    requirement_id: REQ-003
+    given: 请求携带 utm_source=douyin 与一个未在白名单的参数
+    when: 访问有效短链
+    then:
+      - Location 保留 utm_source=douyin
+      - Location 不含未在白名单中的参数
+  - id: AC-022
+    scenario: empty_data
+    requirement_id: REQ-003
+    given: 短码在缓存、Redis 与路由表中都不存在
+    when: 访问该短码
+    then:
+      - 返回 404
+      - 指标 xsl_jump_route_lookup_total{level="miss"} 加一
+  - id: AC-023
+    scenario: permission_denied
+    requirement_id: REQ-003
+    given: 链接状态为封禁
+    when: 访问该短码
+    then:
+      - 返回 403
+      - 该次点击以 risk_flags 非零进入事件流
+  - id: AC-024
+    scenario: network_failure
+    requirement_id: REQ-003
+    given: Redis 容器停止
+    when: 连续访问 20 条热码与 3 条冷码
+    then:
+      - 全部返回 302，5xx 数量为 0
+      - 冷码命中的路由来自 link_route 表
+  - id: AC-025
+    scenario: concurrency
+    requirement_id: REQ-003
+    given: 两个 jump 实例同时在线，其中一个被重启
+    when: 重启期间持续访问短链 60 秒
+    then:
+      - 5xx 数量为 0
+      - 两个实例都出现在 nginx 的 upstream 记录中
+  - id: AC-026
+    scenario: other
+    requirement_id: REQ-003
+    given: 请求的 Host 不在域名池
+    when: 访问任意短码
+    then:
+      - 返回 444，连接被关闭
+      - 不产生点击事件
+  - id: AC-027
+    scenario: duplicate
+    requirement_id: REQ-003
+    given: 同一客户端在 1 秒内连续访问同一短码两次
+    when: 比较两次响应的 Location
+    then:
+      - 两次 xy_click_id 不相等
+      - 两次都返回 302
+out_of_scope:
+  - 电子票入场核验
+  - 按地理位置的跳转
+  - 自定义 404 页面
+dependencies:
+  - REQ-002 链接已签发
+  - REQ-005 频控（在跳转路径前置）
+  - REQ-006 点击事件投递
+assumptions:
+  - 目标页由客户提供，跳转链路不对目标页可用性负责
+  - 归因参数白名单由平台维护，客户不能自行扩展
+open_questions:
+  - 客户是否需要"链接到期自动 410"，当前只有手动停用
+risks:
+  - description: 归因参数拼接被目标页已有参数覆盖或注入
+    level: high
+    mitigation: 只拼白名单参数，统一 URL-encode，禁止覆盖目标页同名参数
+    probe: 用带同名参数的 origin_url 创建链接，断言目标页参数不被改写
+  - description: 缓存与路由表版本不一致导致跳转到旧目标
+    level: medium
+    mitigation: 缓存写入带 version 比较，旧值不覆盖新值
+    probe: 重放一批旧 outbox 事件，断言路由与缓存都不回退
+test_notes:
+  - 未登录场景不适用：跳转面对公网开放，没有登录态
+  - 并发场景必须覆盖滚动重启与 Redis 停止两种形态
+glossary:
+  - term: 归因参数
+    definition: 附加在目标 URL 上的白名单参数，至少包含 xy_click_id 与渠道标识
+  - term: 冷码
+    definition: 本地缓存与 Redis 都没有的短码，需要回源数据库
+trace:
+  source: 定位卡 criticality（开票日不能挂）+ DESIGN 5.2/8.3
+  source_type: document
+  related: [REQ-002, REQ-005, REQ-006]
+  realization: []
+updated_at: 2026-10-19
+history:
+  - v0.1

@@ -1,0 +1,398 @@
+version: 1
+protocol_note: |
+  管理面 /api/v1/** 一律经 nginx → app（合并后的 gateway+admin），HMAC 签名头：
+  X-Api-Key、X-Timestamp、X-Nonce、X-Signature。跳转面 /{code} 不鉴权。
+  统计接口要求会话 Cookie（HttpOnly），不再匿名开放。
+interfaces:
+  - id: IF-001
+    name: 创建租户
+    kind: http
+    method: POST
+    path: /api/v1/tenants
+    request:
+      - {name: name, type: string, required: true, constraint: 1-128 字符}
+      - {name: contact_email, type: string, required: true}
+      - {name: link_quota, type: int, required: true, constraint: ">0"}
+    response:
+      - {name: tenant_id, type: long, required: true}
+      - {name: api_key, type: string, required: true}
+      - {name: secret, type: string, required: true, note: 仅本次响应返回}
+    errors:
+      - {code: SL-4001, when: 签名无效或运营者凭据缺失, acceptance_ref: AC-002}
+      - {code: SL-4102, when: contact_email 格式非法}
+    source_refs: [REQ-001]
+    acceptance_refs: [AC-001, AC-002, AC-006, AC-007]
+
+  - id: IF-002
+    name: 轮换租户凭据
+    kind: http
+    method: POST
+    path: /api/v1/tenants/{tenant_id}/credentials/rotate
+    request:
+      - {name: tenant_id, type: long, required: true}
+    response:
+      - {name: api_key, type: string, required: true}
+      - {name: secret, type: string, required: true}
+      - {name: old_secret_expires_at, type: datetime, required: true}
+    errors:
+      - {code: SL-4004, when: 租户不存在, acceptance_ref: AC-003}
+    source_refs: [REQ-001]
+    acceptance_refs: [AC-003, AC-004]
+
+  - id: IF-003
+    name: 请求看板登录链接
+    kind: http
+    method: POST
+    path: /auth/magic-link
+    request:
+      - {name: email, type: string, required: true}
+    response:
+      - {name: sent, type: boolean, required: true}
+    errors:
+      - {code: SL-4291, when: 同一邮箱 10 分钟内请求超过 3 次}
+    source_refs: [REQ-001]
+    acceptance_refs: [AC-005]
+
+  - id: IF-004
+    name: 一次性链接换取会话
+    kind: http
+    method: GET
+    path: /auth/callback
+    request:
+      - {name: token, type: string, required: true, constraint: 15 分钟内有效}
+    response:
+      - {name: Set-Cookie, type: string, required: true, note: HttpOnly + Secure + SameSite=Lax}
+    errors:
+      - {code: SL-4003, when: 令牌过期或已使用}
+    source_refs: [REQ-001]
+    acceptance_refs: [AC-005]
+
+  - id: IF-005
+    name: 创建短链
+    kind: http
+    method: POST
+    path: /api/v1/links
+    request:
+      - {name: origin_url, type: string, required: true, constraint: https 且命中白名单}
+      - {name: channel_id, type: string, required: true}
+      - {name: campaign_id, type: string, required: true}
+      - {name: promoter_id, type: string, required: false}
+      - {name: custom_code, type: string, required: false, constraint: 3-12 位}
+    response:
+      - {name: short_code, type: string, required: true}
+      - {name: short_url, type: string, required: true}
+      - {name: domain, type: string, required: true}
+    errors:
+      - {code: SL-4100, when: 自定义码长度或字符非法, acceptance_ref: AC-012}
+      - {code: SL-4102, when: 目标地址不在白名单, acceptance_ref: AC-013}
+      - {code: SL-4109, when: 自定义码已被占用, acceptance_ref: AC-011}
+      - {code: SL-4290, when: 租户配额用尽, acceptance_ref: AC-014}
+      - {code: SL-5000, when: 数据库不可达, acceptance_ref: AC-015}
+    source_refs: [REQ-002]
+    acceptance_refs: [AC-010, AC-011, AC-012, AC-013, AC-014, AC-015, AC-016, AC-017]
+
+  - id: IF-006
+    name: 查询链接详情
+    kind: http
+    method: GET
+    path: /api/v1/links/{code}
+    request:
+      - {name: code, type: string, required: true}
+    response:
+      - {name: short_code, type: string, required: true}
+      - {name: status, type: int, required: true}
+      - {name: domain, type: string, required: true}
+    errors:
+      - {code: SL-4004, when: 链接不存在或不属于本租户, acceptance_ref: AC-003}
+    source_refs: [REQ-002]
+    acceptance_refs: [AC-003]
+
+  - id: IF-007
+    name: 短码跳转
+    kind: http
+    method: GET
+    path: /{code}
+    request:
+      - {name: code, type: string, required: true}
+      - {name: Host, type: string, required: true, note: 必须属于域名池}
+      - {name: User-Agent, type: string, required: true}
+    response:
+      - {name: Location, type: string, required: true, note: 含 xy_click_id}
+      - {name: status, type: int, required: true, note: 302 / 403 / 404 / 410 / 429}
+    errors:
+      - {code: "404", when: 短码不存在, acceptance_ref: AC-022}
+      - {code: "403", when: 链接被封禁, acceptance_ref: AC-023}
+      - {code: "410", when: 链接已停用或过期}
+      - {code: "429", when: 越界频控, acceptance_ref: AC-041}
+    source_refs: [REQ-003, REQ-005]
+    acceptance_refs: [AC-020, AC-021, AC-022, AC-023, AC-024, AC-025, AC-026, AC-027, AC-040, AC-041, AC-042]
+
+  - id: IF-008
+    name: 短码跳转（/s 前缀）
+    kind: http
+    method: GET
+    path: /s/{code}
+    request:
+      - {name: code, type: string, required: true}
+    response:
+      - {name: Location, type: string, required: true}
+    errors:
+      - {code: "404", when: 短码不存在}
+    source_refs: [REQ-003]
+    acceptance_refs: [AC-020]
+
+  - id: IF-009
+    name: 整体替换链接规则
+    kind: http
+    method: PUT
+    path: /api/v1/links/{code}/rules
+    request:
+      - {name: rules, type: array, required: true, note: 整体替换，空数组表示清空}
+      - {name: "rules[].priority", type: int, required: true}
+      - {name: "rules[].target_type", type: string, required: true}
+    response:
+      - {name: compiled_version, type: long, required: true}
+    errors:
+      - {code: SL-4100, when: priority 重复或 target_type 未知, acceptance_ref: AC-034}
+      - {code: SL-4004, when: 链接不属于本租户, acceptance_ref: AC-033}
+    source_refs: [REQ-004]
+    acceptance_refs: [AC-030, AC-031, AC-032, AC-033, AC-034, AC-035]
+
+  - id: IF-010
+    name: 点击事件流
+    kind: event
+    path: xsl:click:events
+    request:
+      - {name: event_id, type: string, required: true}
+      - {name: click_id, type: string, required: false}
+      - {name: tenant_id, type: long, required: true}
+      - {name: click_time, type: datetime, required: true}
+      - {name: risk_flags, type: int, required: true}
+      - {name: risk_score, type: int, required: true}
+    note: Redis Stream；消费组 xsl-consumer；未 ACK 的消息留在 pending 列表
+    source_refs: [REQ-006]
+    acceptance_refs: [AC-050, AC-051, AC-052, AC-053, AC-054, AC-055]
+
+  - id: IF-011
+    name: 归因回传（出站）
+    kind: http
+    method: POST
+    path: "{client_base_url}/attribution/batches"
+    request:
+      - {name: batch_id, type: string, required: true}
+      - {name: window_start, type: datetime, required: true}
+      - {name: window_end, type: datetime, required: true}
+      - {name: checksum, type: string, required: true}
+      - {name: items, type: array, required: true}
+    response:
+      - {name: accepted, type: boolean, required: true}
+    errors:
+      - {code: "400", when: 校验和不匹配, acceptance_ref: AC-062}
+      - {code: "401", when: 签名无效, acceptance_ref: AC-064}
+    source_refs: [REQ-007]
+    acceptance_refs: [AC-060, AC-061, AC-062, AC-063, AC-064]
+
+  - id: IF-012
+    name: 订单回传
+    kind: http
+    method: POST
+    path: /api/v1/orders
+    request:
+      - {name: order_id, type: string, required: true}
+      - {name: click_id, type: string, required: false}
+      - {name: campaign_id, type: string, required: true}
+      - {name: amount, type: number, required: true}
+    response:
+      - {name: stored, type: boolean, required: true}
+      - {name: times_submitted, type: int, required: true}
+    errors:
+      - {code: SL-4100, when: 缺 order_id 或金额非法}
+    source_refs: [REQ-007]
+    acceptance_refs: [AC-065, AC-066]
+
+  - id: IF-013
+    name: 归因对账工具
+    kind: cli
+    path: scripts/recon-attribution.sh
+    request:
+      - {name: --campaign-id, type: string, required: true}
+      - {name: --max-diff, type: number, required: false, constraint: 默认 2}
+      - {name: --min-join, type: number, required: false, constraint: 默认 98}
+    response:
+      - {name: 传输完整性差异, type: string, required: true, note: 无数据时输出 n/a}
+      - {name: join 命中率, type: string, required: true}
+      - {name: exit_code, type: int, required: true, note: 超阈值非 0}
+    source_refs: [REQ-007]
+    acceptance_refs: [AC-065, AC-066]
+
+  - id: IF-014
+    name: 统计-链接列表
+    kind: http
+    method: GET
+    path: /api/v1/stats/links
+    request:
+      - {name: from, type: datetime, required: true}
+      - {name: to, type: datetime, required: true, constraint: 与 from 间隔 ≤ 8 天}
+    response:
+      - {name: "items[].short_code", type: string, required: true}
+      - {name: "items[].pv", type: int, required: true}
+      - {name: "items[].valid_pv", type: int, required: true}
+      - {name: "items[].bot_pv", type: int, required: true}
+      - {name: meta.query_millis, type: int, required: true}
+    errors:
+      - {code: SL-4103, when: 窗口超过 8 天, acceptance_ref: AC-072}
+      - {code: SL-5000, when: 统计库不可用, acceptance_ref: AC-075}
+      - {code: "401", when: 无会话, acceptance_ref: AC-070}
+    source_refs: [REQ-008]
+    acceptance_refs: [AC-070, AC-071, AC-072, AC-073, AC-074, AC-075, AC-076]
+
+  - id: IF-015
+    name: 统计-渠道分布
+    kind: http
+    method: GET
+    path: /api/v1/stats/channels
+    request:
+      - {name: from, type: datetime, required: true}
+      - {name: to, type: datetime, required: true}
+    response:
+      - {name: "items[].channel_id", type: string, required: true}
+      - {name: "items[].pv", type: int, required: true}
+      - {name: "items[].valid_pv", type: int, required: true}
+    errors:
+      - {code: SL-4103, when: 窗口超过 8 天, acceptance_ref: AC-072}
+    source_refs: [REQ-008]
+    acceptance_refs: [AC-071, AC-072, AC-073, AC-076]
+
+  - id: IF-016
+    name: 统计-时间序列
+    kind: http
+    method: GET
+    path: /api/v1/stats/timeseries
+    request:
+      - {name: from, type: datetime, required: true}
+      - {name: to, type: datetime, required: true}
+      - {name: granularity, type: string, required: true, constraint: minute / hour / day}
+    response:
+      - {name: "points[].bucket", type: datetime, required: true}
+      - {name: "points[].pv", type: int, required: true}
+    errors:
+      - {code: SL-4100, when: granularity 不认识, acceptance_ref: AC-072}
+    source_refs: [REQ-008]
+    acceptance_refs: [AC-071, AC-072, AC-073, AC-076]
+
+  - id: IF-017
+    name: 统计-双指标汇总
+    kind: http
+    method: GET
+    path: /api/v1/stats/summary
+    request:
+      - {name: from, type: datetime, required: true}
+      - {name: to, type: datetime, required: true}
+    response:
+      - {name: pv, type: int, required: true}
+      - {name: uv, type: int, required: true}
+      - {name: valid_pv, type: int, required: true}
+      - {name: bot_pv, type: int, required: true}
+    errors:
+      - {code: "401", when: 无会话, acceptance_ref: AC-070}
+    source_refs: [REQ-008]
+    acceptance_refs: [AC-070, AC-071, AC-073, AC-075, AC-076]
+
+  - id: IF-018
+    name: 统计-单码详情
+    kind: http
+    method: GET
+    path: /api/v1/stats/links/{code}
+    request:
+      - {name: code, type: string, required: true}
+      - {name: from, type: datetime, required: true}
+      - {name: to, type: datetime, required: true}
+    response:
+      - {name: pv, type: int, required: true}
+      - {name: risk_flags_breakdown, type: object, required: true}
+    errors:
+      - {code: SL-4004, when: 码不存在或不属于本租户, acceptance_ref: AC-074}
+    source_refs: [REQ-008]
+    acceptance_refs: [AC-074, AC-076]
+
+  - id: IF-019
+    name: 看板页面
+    kind: page
+    path: sl-console-web/
+    page_ref: dashboard
+    note: 三个只读页面 + 登录页；页面字段名与统计接口字段一一对应
+    source_refs: [REQ-008]
+    acceptance_refs: [AC-070, AC-071, AC-072, AC-073, AC-074, AC-075, AC-076]
+
+  - id: IF-020
+    name: 按租户删除数据
+    kind: http
+    method: POST
+    path: /api/v1/tenants/{tenant_id}/data/delete
+    request:
+      - {name: tenant_id, type: long, required: true}
+      - {name: confirm, type: string, required: true, constraint: 必须等于租户名}
+    response:
+      - {name: job_id, type: long, required: true}
+    errors:
+      - {code: SL-4004, when: 租户不存在, acceptance_ref: AC-082}
+      - {code: SL-4100, when: confirm 不匹配}
+    source_refs: [REQ-009]
+    acceptance_refs: [AC-082, AC-083]
+
+  - id: IF-021
+    name: 按租户导出数据
+    kind: http
+    method: POST
+    path: /api/v1/tenants/{tenant_id}/data/export
+    request:
+      - {name: tenant_id, type: long, required: true}
+      - {name: from, type: datetime, required: false}
+      - {name: to, type: datetime, required: false}
+    response:
+      - {name: file_url, type: string, required: true, note: 15 分钟内有效的签名链接}
+    errors:
+      - {code: SL-4100, when: 请求包含他租户标识或超过 180 天, acceptance_ref: AC-083}
+    source_refs: [REQ-009]
+    acceptance_refs: [AC-083]
+
+  - id: IF-022
+    name: 备份
+    kind: cli
+    path: Makefile#backup
+    request:
+      - {name: BACKUP_DIR, type: string, required: false, constraint: 默认 deploy/backup/<ts>}
+    response:
+      - {name: dump_files, type: list, required: true}
+      - {name: row_counts_before_after, type: object, required: true}
+    source_refs: [REQ-010]
+    acceptance_refs: [AC-090, AC-092, AC-093]
+
+  - id: IF-023
+    name: 恢复读回验证
+    kind: cli
+    path: Makefile#restore-verify
+    request:
+      - {name: BACKUP_DIR, type: string, required: true}
+    response:
+      - {name: tables_matched, type: int, required: true}
+      - {name: metric_ranges, type: object, required: true}
+    source_refs: [REQ-010]
+    acceptance_refs: [AC-091, AC-094]
+
+  - id: IF-024
+    name: 告警评估与推送
+    kind: internal
+    note: cron 每 60 秒查一次 PromQL，越阈值则推送到 IM/短信；连续 3 轮未恢复才重复提醒
+    source_refs: [REQ-010]
+    acceptance_refs: [AC-092, AC-093]
+
+  - id: IF-025
+    name: 降级演练
+    kind: cli
+    path: scripts/drill-8-3.sh
+    response:
+      - {name: passed_rows, type: int, required: true}
+      - {name: per_row_seconds, type: object, required: true}
+    source_refs: [REQ-010]
+    acceptance_refs: [AC-094]

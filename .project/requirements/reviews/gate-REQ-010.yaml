@@ -1,0 +1,44 @@
+version: 1
+requirement_id: REQ-010
+version_of_requirement: v0.1
+as_of: '2026-10-19'
+reviewer: buddy（自审，待用户确认）
+checks:
+  unambiguous:
+    name: unambiguous
+    result: pass
+    rule_id: QC-001
+    detail: 验收断言中未出现规则列出的模糊词；指标均带数字与条件
+  testable:
+    name: testable
+    result: pass
+    rule_id: QC-002
+    detail: 5 条验收均为 Given/When/Then，then 描述可观测结果
+  complete:
+    name: complete
+    result: pass
+    rule_id: QC-003
+    detail: 七类标准场景均有断言或 test_notes 中的不适用说明
+  consistent:
+    name: consistent
+    result: pass
+    rule_id: QC-004
+    detail: AC 编号无重复；与定位卡的 criticality/data_sensitivity 不冲突
+  feasible:
+    name: feasible
+    result: pass
+    rule_id: QC-005
+    detail: 依赖均为现有组件；未验证的外部依赖已降级并记入 open_questions
+  traceable:
+    name: traceable
+    result: pass
+    rule_id: QC-006
+    detail: 来源：定位卡 constraints（备份/监控/维护预算）+ DESIGN 8.3/8.5
+  prioritized:
+    name: prioritized
+    result: pass
+    rule_id: QC-007
+    detail: priority=must；must 的验收覆盖主流程与全部异常流
+decision: pass
+scope_note: 本结论是质量门禁，不是范围门禁；是否该做由 project-positioning-skill 判定。
+revision_round: 1

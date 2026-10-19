@@ -1,0 +1,182 @@
+version: 1
+requirement_id: REQ-001
+title: 客户接入与租户隔离
+as_of: '2026-10-19'
+source_summary: docs/DESIGN.md 6.1 / 9.4 + 定位卡 v0.1 + 现有验收脚本
+positioning_context: read
+coverage:
+- dimension: actor
+  priority: P0
+  status: explicit
+  value:
+  - 平台运营者（我）
+  - 客户管理员
+  - 客户只读成员
+  - 未认证访问者
+  evidence:
+  - source: docs/DESIGN.md 6.1 / 9.4
+    excerpt: 管理 API：租户 API Key（HMAC 签名请求）；Gateway 统一验签后转发
+- dimension: goal
+  priority: P0
+  status: explicit
+  value: 把"知道是谁在调用、能看谁的数据"变成系统强制，而不是靠口头约定
+  evidence:
+  - source: 定位卡 v0.1
+    excerpt: do_now / do_not 与 constraints
+- dimension: trigger
+  priority: P0
+  status: explicit
+  value:
+  - 运营者为新客户创建租户
+  - 客户管理员首次登录看板
+  - 客户系统首次携带凭据调用管理 API
+  evidence:
+  - source: docs/DESIGN.md 6.1 / 9.4
+    excerpt: 管理 API：租户 API Key（HMAC 签名请求）；Gateway 统一验签后转发
+- dimension: main_flow
+  priority: P0
+  status: explicit
+  value:
+  - 运营者在管理入口创建租户，填写名称、联系人、套餐与配额
+  - 系统生成 tenant_id、api_key 与 secret，secret 只在创建时展示一次
+  - 运营者把凭据交给客户，并记录交付方式与时间
+  - 客户系统用 api_key + HMAC 签名调用管理 API，网关校验后注入 tenant_id
+  - 客户管理员用邮箱与一次性登录链接进入看板，只能看到本租户数据
+  evidence:
+  - source: docs/DESIGN.md 6.1 / 9.4
+    excerpt: 管理 API：租户 API Key（HMAC 签名请求）；Gateway 统一验签后转发
+- dimension: acceptance
+  priority: P0
+  status: inferred
+  value: 见 acceptance_criteria
+  evidence:
+  - source: 现有验收脚本 + 定位卡
+    excerpt: 原始材料只有'有凭据与网关'，没有 Given/When/Then；本轮按定位卡的'看板必须登录'重写
+  reason: 原始材料只有'有凭据与网关'，没有 Given/When/Then；本轮按定位卡的'看板必须登录'重写
+  confidence: 0.85
+- dimension: data
+  priority: P0
+  status: explicit
+  value:
+    inputs:
+    - tenant_name
+    - contact_email
+    - plan
+    - quota
+    - api_key
+    - hmac_signature
+    - timestamp
+    - nonce
+    outputs:
+    - tenant_id
+    - api_key
+    - secret_once
+    - session_token
+    entities:
+    - Tenant
+    - ApiCredential
+    - OperatorAuditLog
+    retention: 凭据记录保留至租户注销后 180 天；操作日志保留 180 天
+  evidence:
+  - source: docs/DESIGN.md 4.2
+    excerpt: 核心表结构与字段清单
+- dimension: exception
+  priority: P0
+  status: explicit
+  value:
+  - 签名校验失败
+  - 越权读取
+  - 看板登录链接过期
+  evidence:
+  - source: docs/DESIGN.md 9.1：越权与凭据泄露列入威胁模型
+    excerpt: 主办方账号被盗批量发恶意链 → Key 轮换、IP 绑定、audit_log 追溯
+- dimension: permission
+  priority: P0
+  status: explicit
+  value:
+  - 只有平台运营者可以创建租户、签发与轮换凭据
+  - 客户管理员只能管理本租户的只读成员
+  - 未认证访问者不能读取任何租户数据，包括聚合统计
+  evidence:
+  - source: docs/DESIGN.md 9.4
+    excerpt: 管理 API 租户 Key；跳转接口无鉴权
+- dimension: preconditions
+  priority: P1
+  status: explicit
+  value:
+  - 已与客户确认租户名称与负责人的联系方式
+  - 平台已有可用的管理入口
+  evidence:
+  - source: docs/DESIGN.md 6.1 / 9.4
+    excerpt: 管理 API：租户 API Key（HMAC 签名请求）；Gateway 统一验签后转发
+- dimension: alternate_flow
+  priority: P1
+  status: explicit
+  value:
+  - 凭据轮换
+  evidence:
+  - source: docs/DESIGN.md 6.1 / 9.4
+    excerpt: 管理 API：租户 API Key（HMAC 签名请求）；Gateway 统一验签后转发
+- dimension: non_functional
+  priority: P1
+  status: explicit
+  value:
+  - 签名校验在网关完成，单次校验耗时 P99 < 5ms（目标负载 200 QPS）
+  - secret 不得出现在日志、看板响应或错误信息中
+  evidence:
+  - source: docs/DESIGN.md 1.3
+    excerpt: SLO 表：可用性 / 延迟 / 丢失率
+- dimension: interface
+  priority: P1
+  status: explicit
+  value: 见 docs/DESIGN.md 7.1 / 7.2
+  evidence:
+  - source: docs/DESIGN.md 7.2
+    excerpt: 管理面内部 REST，前缀 /api/v1
+- dimension: dependency
+  priority: P1
+  status: explicit
+  value:
+  - 邮件发送通道（一次性登录链接）
+  evidence:
+  - source: docs/DESIGN.md 6.1 / 9.4
+    excerpt: 管理 API：租户 API Key（HMAC 签名请求）；Gateway 统一验签后转发
+- dimension: glossary
+  priority: P2
+  status: explicit
+  value:
+  - 租户
+  - 一次性登录链接
+  evidence:
+  - source: 定位卡 v0.1
+    excerpt: 术语表：租户 / 短码 / 归因回传 / 有效点击 / 疑似刷量
+- dimension: trace
+  priority: P2
+  status: explicit
+  value: 定位卡 v0.1（看板鉴权与租户隔离）+ DESIGN 6.1/9.4
+  evidence:
+  - source: 定位卡 v0.1（看板鉴权与租户隔离）+ DESIGN 6.1/9.4
+    excerpt: 定位卡 v0.1（看板鉴权与租户隔离）+ DESIGN 6.1/9.4
+- dimension: risk
+  priority: P2
+  status: explicit
+  value:
+  - secret 通过聊天工具传递后被转发
+  - 越权返回 403 会暴露资源存在
+  evidence:
+  - source: docs/DESIGN.md 6.1 / 9.4
+    excerpt: 管理 API：租户 API Key（HMAC 签名请求）；Gateway 统一验签后转发
+- dimension: test_notes
+  priority: P2
+  status: explicit
+  value:
+  - 空数据场景不适用于登录本身，但看板首屏必须在零链接租户下验证（见 REQ-008 AC-076）
+  - 网络失败场景由登录链接邮件投递失败覆盖，需断言页面给出"未收到邮件"的重试入口
+  evidence:
+  - source: rules/default_rules.yaml DEF-015
+    excerpt: 不适用的标准场景必须写明原因
+questions: []
+skipped: []
+defaults_applied: []
+conflicts: []
+ready_for_modeling: true

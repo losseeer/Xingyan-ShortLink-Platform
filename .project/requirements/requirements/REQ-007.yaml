@@ -1,0 +1,185 @@
+id: REQ-007
+title: 归因回传与订单对账
+version: v0.1
+status: draft
+type: functional
+priority: should
+user_story: 作为客户，我要能拿"平台统计的点击数"和"我自己后台的订单数"对上，以便判断哪个渠道真的带来了购买，而不是只看点击热闹。
+actors:
+  - 客户管理员
+  - 客户系统（接收回传、提交订单）
+  - 平台运营者
+goal: 让"点击"与"订单"在同一个键上可 join，并把差异量显式报出来
+value: 这是客户愿意继续用下去的核心证据；没有对账，归因只是自说自话
+source: DESIGN 6.3/6.4 + README M3-03/M3-04 + 定位卡 do_now
+preconditions:
+  - 点击明细已落库
+  - 客户的接收端与订单接口可达
+triggers:
+  - 定时任务到达回传周期
+  - 运营者手工触发一次回传
+  - 客户提交一批订单
+main_flow:
+  - 每 5 分钟回看最近 3 个已关闭分钟
+  - 从 click_event 明细现算 pv、uv、valid_pv、bot_pv
+  - 用"窗口 + 内容哈希"生成 batch_id 与校验和
+  - 带签名推送到客户接收端
+  - 客户落库并按 batch_id 幂等
+  - 客户把订单按 click_id 回传或写入约定表
+  - 对账工具按 campaign 计算传输差异与 join 命中率
+alternate_flows:
+  - name: 运营者手工触发
+    when: 客户投诉数字不对，需要立即重算
+    steps:
+      - 调用手工触发接口，指定租户与时间窗
+      - 响应返回 query_millis 与实际推送条数
+  - name: 迟到事件补齐
+    when: 某个分钟桶在首次回传后才收到迟到点击
+    steps:
+      - 重算该桶并生成内容不同的 batch_id
+      - 接收端按"同窗口覆盖"更新，而不是当作重复丢弃
+exception_flows:
+  - name: 校验和不匹配
+    when: 接收端重算的内容哈希与请求头不一致
+    steps:
+      - 返回 400
+      - 接收端台账不新增任何行
+  - name: 签名或时间窗非法
+    when: 签名错误、时间戳超出窗口，或租户越权
+    steps:
+      - 分别返回 401 或 403
+      - 不透露是哪一项校验失败
+  - name: 接收端不可达
+    when: 连接超时或 5xx
+    steps:
+      - 本轮标记为 error 并记录，不阻塞下一轮
+      - 指标 xsl_push_total{result="error"} 加一
+  - name: 订单引用不存在的 click_id
+    when: 客户提交的订单带了一个明细里没有的 click_id
+    steps:
+      - 订单仍然接受并落库
+      - 对账工具把它计入"缺失"并给出条数
+data:
+  inputs:
+    - tenant_id
+    - campaign_id
+    - window_start
+    - window_end
+    - order_id
+    - click_id
+    - order_amount
+  outputs:
+    - batch_id
+    - checksum
+    - pv
+    - uv
+    - valid_pv
+    - bot_pv
+    - 对账差异与 join 命中率
+  entities:
+    - ClickStatMinute
+    - PushBatch
+    - Order
+  retention: 推送台账保留 180 天；订单保留 180 天
+permission:
+  - 只有平台可以触发回传，客户不能伪造批次
+  - 客户只能看到本租户的对账结果
+non_functional:
+  - 单轮回传取数在 10 分钟窗口内读明细 < 10,000 行，耗时 < 50ms
+  - 回传失败不得静默：连续 3 轮 error 必须告警
+acceptance_criteria:
+  - id: AC-060
+    scenario: happy_path
+    requirement_id: REQ-007
+    given: 某 campaign 在窗口内产生 100 次点击，其中 3 次被频控拦下
+    when: 完成一轮回传
+    then:
+      - 接收端 pv 为 100
+      - valid_pv 为 97
+      - 四个量与明细现算值逐项相等
+  - id: AC-061
+    scenario: duplicate
+    requirement_id: REQ-007
+    given: 同一 batch_id 已成功接收
+    when: 再次推送同一批次
+    then:
+      - 返回 200
+      - times_received 加一，pv 不重复计入
+  - id: AC-062
+    scenario: other
+    requirement_id: REQ-007
+    given: 请求体中的 pv 被篡改为 999
+    when: 推送该批次
+    then:
+      - 返回 400
+      - 接收端台账行数不变
+  - id: AC-063
+    scenario: boundary
+    requirement_id: REQ-007
+    given: 某分钟桶已回传过
+    when: 该桶收到一条迟到点击并重新回传
+    then:
+      - 新 batch_id 与旧的不同
+      - 接收端该桶数值被覆盖为新的值
+  - id: AC-064
+    scenario: unauthenticated
+    requirement_id: REQ-007
+    given: 请求未带签名头
+    when: 调用回传接收接口
+    then:
+      - 返回 401
+      - 不写入任何批次台账
+  - id: AC-065
+    scenario: happy_path
+    requirement_id: REQ-007
+    given: 100 次点击与 80 笔带 click_id 的订单
+    when: 运行对账工具
+    then:
+      - 传输完整性差异为 0.00%
+      - join 命中率为 100.00%
+      - 退出码为 0
+  - id: AC-066
+    scenario: other
+    requirement_id: REQ-007
+    given: 注入 3 笔引用不存在 click_id 的订单
+    when: 运行对账工具
+    then:
+      - 缺失条数为 3
+      - 退出码非 0
+out_of_scope:
+  - 客户侧 BI 报表
+  - 按订单金额计算 ROI
+  - 实时回传（本期按分钟桶）
+dependencies:
+  - REQ-006 明细与聚合
+  - 客户接收端接口契约
+assumptions:
+  - 试点期客户愿意按附录 B 的字段契约接一次，不做定制字段映射
+open_questions:
+  - 客户的订单系统能否提供 click_id；若不能，只能退化为按时间窗与渠道粗对
+risks:
+  - description: '"没数"与"丢数"无法区分，最坏失败伪装成 0 差异'
+    level: high
+    mitigation: 无数据时输出 n/a 而不是 0；负向样本必须能变红
+    probe: 造一批"只点击不回传"的数据，确认工具报 100.00% 且退出码非 0
+  - description: 订单重复提交把 join 命中率的分母抬高
+    level: medium
+    mitigation: order_id 作为幂等键，重复只加 times_submitted
+    probe: 同一订单重发 3 次，核对行数与命中率不变
+test_notes:
+  - 空数据场景：窗口内零点击时不得推送空批次，且不得把上一轮数值重发
+  - 网络失败场景：接收端不可达时，本轮不重试到阻塞下一轮
+  - 越权场景：客户 A 触发客户 B 的回传，按签名中的租户与请求体不一致返回 403，不产生批次
+glossary:
+  - term: 归因回传
+    definition: 把分钟桶指标按批次推送给客户或宣发平台的动作
+  - term: join 命中率
+    definition: 能按 click_id 关联到点击明细的订单占全部订单的比例
+trace:
+  source: DESIGN 6.3/6.4 + README M3-03/M3-04
+  source_type: document
+  related: [REQ-006, REQ-008]
+  realization: []
+updated_at: 2026-10-19
+history:
+  - v0.1

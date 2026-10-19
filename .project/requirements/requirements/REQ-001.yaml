@@ -1,0 +1,169 @@
+id: REQ-001
+title: 客户接入与租户隔离
+version: v0.1
+status: draft
+type: functional
+priority: must
+user_story: 作为平台运营者（我），我要给一家主办方开通租户并发放一套凭据，以便客户的系统能签发链接、客户的人能登录看板，而两家客户互相看不到对方的数据。
+actors:
+  - 平台运营者（我）
+  - 客户管理员
+  - 客户只读成员
+  - 未认证访问者
+goal: 把"知道是谁在调用、能看谁的数据"变成系统强制，而不是靠口头约定
+value: 接第二家客户时不需要改代码，也不存在越权读取的可能
+source: 定位卡 v0.1 do_now（看板鉴权）+ DESIGN 6.1/9.4
+preconditions:
+  - 已与客户确认租户名称与负责人的联系方式
+  - 平台已有可用的管理入口
+triggers:
+  - 运营者为新客户创建租户
+  - 客户管理员首次登录看板
+  - 客户系统首次携带凭据调用管理 API
+main_flow:
+  - 运营者在管理入口创建租户，填写名称、联系人、套餐与配额
+  - 系统生成 tenant_id、api_key 与 secret，secret 只在创建时展示一次
+  - 运营者把凭据交给客户，并记录交付方式与时间
+  - 客户系统用 api_key + HMAC 签名调用管理 API，网关校验后注入 tenant_id
+  - 客户管理员用邮箱与一次性登录链接进入看板，只能看到本租户数据
+alternate_flows:
+  - name: 凭据轮换
+    when: 客户怀疑 secret 泄露，或人员离职
+    steps:
+      - 运营者为该租户生成新的 secret，旧 secret 在 24 小时后失效
+      - 系统记录轮换时间与操作者
+      - 客户用新 secret 重签请求，旧 secret 的请求在失效前仍被接受
+exception_flows:
+  - name: 签名校验失败
+    when: 签名不匹配、时间戳超出 5 分钟窗口，或 nonce 已被使用
+    steps:
+      - 网关返回 401，响应体含错误码 SL-4001，不透露哪一项校验失败
+      - 记录一条结构化日志，含 tenant_id 前缀、失败原因、来源 IP 哈希
+  - name: 越权读取
+    when: 已认证的客户 A 请求客户 B 的链接或统计数据
+    steps:
+      - 系统返回 404，而不是 403，避免暴露资源是否存在
+      - 记录一条越权尝试日志，含发起租户与目标资源 ID
+  - name: 看板登录链接过期
+    when: 客户管理员点击超过 15 分钟的一次性登录链接
+    steps:
+      - 展示"链接已失效，请重新获取"
+      - 不自动创建会话，不提示邮箱是否存在
+data:
+  inputs:
+    - tenant_name
+    - contact_email
+    - plan
+    - quota
+    - api_key
+    - hmac_signature
+    - timestamp
+    - nonce
+  outputs:
+    - tenant_id
+    - api_key
+    - secret_once
+    - session_token
+  entities:
+    - Tenant
+    - ApiCredential
+    - OperatorAuditLog
+  retention: 凭据记录保留至租户注销后 180 天；操作日志保留 180 天
+permission:
+  - 只有平台运营者可以创建租户、签发与轮换凭据
+  - 客户管理员只能管理本租户的只读成员
+  - 未认证访问者不能读取任何租户数据，包括聚合统计
+non_functional:
+  - 签名校验在网关完成，单次校验耗时 P99 < 5ms（目标负载 200 QPS）
+  - secret 不得出现在日志、看板响应或错误信息中
+acceptance_criteria:
+  - id: AC-001
+    scenario: happy_path
+    requirement_id: REQ-001
+    given: 运营者已创建租户并拿到 api_key 与 secret
+    when: 客户系统用正确的 HMAC 签名调用创建链接接口
+    then:
+      - 返回 200，响应含 short_code
+      - 落库记录中的 tenant_id 等于该租户
+  - id: AC-002
+    scenario: unauthenticated
+    requirement_id: REQ-001
+    given: 请求未携带签名头
+    when: 调用任意管理 API
+    then:
+      - 返回 401，错误码 SL-4001
+      - 响应体不含 tenant 列表、链接或统计数字
+  - id: AC-003
+    scenario: permission_denied
+    requirement_id: REQ-001
+    given: 租户 A 与租户 B 各有一条链接
+    when: 租户 A 的凭据请求租户 B 的链接详情
+    then:
+      - 返回 404
+      - 响应体不含租户 B 的任何字段值
+  - id: AC-004
+    scenario: duplicate
+    requirement_id: REQ-001
+    given: 同一个 nonce 已在一个成功请求中使用
+    when: 用相同 nonce 重放该请求
+    then:
+      - 返回 401，错误码 SL-4001
+      - 不产生第二条链接记录
+  - id: AC-005
+    scenario: unauthenticated
+    requirement_id: REQ-001
+    given: 一个未登录的浏览器
+    when: 直接访问看板任意页面或 `/api/v1/stats/**`
+    then:
+      - 返回 302 跳转到登录页
+      - 不返回任何 pv、uv 或渠道数字
+  - id: AC-006
+    scenario: boundary
+    requirement_id: REQ-001
+    given: 签名请求的时间戳与服务器相差 4 分 59 秒
+    when: 调用管理 API
+    then:
+      - 返回 200
+  - id: AC-007
+    scenario: boundary
+    requirement_id: REQ-001
+    given: 签名请求的时间戳与服务器相差 5 分 01 秒
+    when: 调用管理 API
+    then:
+      - 返回 401，错误码 SL-4001
+out_of_scope:
+  - 客户自助注册与邮箱验证码注册
+  - 基于角色的细粒度权限（本期只有管理员与只读两种）
+  - SSO / OAuth 对接
+dependencies:
+  - 邮件发送通道（一次性登录链接）
+assumptions:
+  - 客户管理员数量少，一次性登录链接足够，不做密码体系
+  - 两家客户共用一套部署，靠 tenant_id 隔离，不做独立实例
+open_questions:
+  - 若客户要求把看板嵌入其内部系统，登录方式需要重新设计（当前按独立页面处理）
+risks:
+  - description: secret 通过聊天工具传递后被转发
+    level: medium
+    mitigation: secret 只展示一次，支持 24 小时轮换窗口，轮换留痕
+    probe: 手工执行一次轮换，确认旧 secret 在 24 小时内仍可用、之后返回 401
+  - description: 越权返回 403 会暴露资源存在
+    level: low
+    mitigation: 统一返回 404，并在日志中区分"不存在"与"越权"
+    probe: 用租户 A 的凭据请求租户 B 的链接，确认响应为 404 且响应体不含租户 B 的字段
+test_notes:
+  - 空数据场景不适用于登录本身，但看板首屏必须在零链接租户下验证（见 REQ-008 AC-076）
+  - 网络失败场景由登录链接邮件投递失败覆盖，需断言页面给出"未收到邮件"的重试入口
+glossary:
+  - term: 租户
+    definition: 一家主办方客户；所有链接、点击与统计按 tenant_id 隔离
+  - term: 一次性登录链接
+    definition: 含一次性令牌、15 分钟内有效、用后即废的看板登录入口
+trace:
+  source: 定位卡 v0.1（看板鉴权与租户隔离）+ DESIGN 6.1/9.4
+  source_type: document
+  related: [REQ-008]
+  realization: []
+updated_at: 2026-10-19
+history:
+  - v0.1

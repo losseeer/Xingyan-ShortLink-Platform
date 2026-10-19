@@ -1,0 +1,63 @@
+version: 1
+reviewed_at: 2026-10-19
+reviewer: buddy（自审，待用户确认）
+design_version: v0.1
+decision: approve
+checks:
+  - id: C1
+    item: 每条选型的 basis 都可追溯
+    passed: true
+    note: 10 条选型中 constraint/requirement 型全部有 source_ref；user_choice 型指向 README/Makefile/现状
+    evidence_ref: tech/stack.yaml
+  - id: C2
+    item: 所有 assumption 都写了 impact_if_wrong 与 mitigation
+    passed: true
+    note: ASM-001..004 四条均含 impact_if_wrong、mitigation 与 revisit_when
+    evidence_ref: current.yaml#assumptions
+  - id: C3
+    item: 上游每条 AC 在 coverage 里都有登记，且没有标 covered 却无人认领
+    passed: true
+    note: 67/67 登记；65 covered、2 partial（AC-030/AC-084），无空认领。skill 自带 validate_bundle.py 只校验 examples，本项目交叉检查由 _check_bundle.py 承担，已通过
+    evidence_ref: current.yaml#coverage
+  - id: C4
+    item: 上游 constraints 与本方案的冲突已全部处置
+    passed: true
+    note: 4 条冲突：CONF-001/002/003 resolved，CONF-004 accepted_risk（压测行数被误读为真实负载）
+    evidence_ref: current.yaml#constraint_conflicts
+  - id: C5
+    item: 数据模型的每个字段都能追到需求，或显式标注 derived / assumption
+    passed: true
+    note: 15 个实体全部带 basis；2 个 assumption 字段带 why_assumed（Tenant.plan、ClickEvent.uv_state）
+    evidence_ref: tech/data-model.yaml
+  - id: C6
+    item: 每个 http 接口的错误分支覆盖了对应 AC 里的异常场景
+    passed: true
+    note: 15 条 http 接口均给出错误码；IF-003 的 SL-4291（登录邮件频控）不对应上游 AC，属实现自保，已注明
+    evidence_ref: tech/interfaces.yaml
+  - id: C7
+    item: 涉及 UI 时，每个页面能落到至少一条 REQ
+    passed: true
+    note: prototype.needed=false——三页看板已存在，本轮只新增登录门；IF-019 的 page_ref=dashboard 覆盖 REQ-008
+    evidence_ref: current.yaml#prototype
+findings:
+  - severity: major
+    description: MySQL 上 click_id 点查与 180 天分区的实际性能没有实测，ADR-002 的"8 天窗口 + 点查"结论目前是从 ClickHouse 口径外推的
+    evidence_ref: decisions/ADR-002-drop-kafka-clickhouse.md
+    disposition: deferred
+    note: 迁移前必须先补一条 bench：1000 个 click_id 点查与 7 天聚合查询，数字不过关就不执行第二段
+  - severity: minor
+    description: Redis Stream 作为事件缓冲，未给出 maxmemory 与淘汰策略的具体配置，存在事件被淘汰而静默丢失的风险
+    evidence_ref: tech/architecture.md
+    disposition: deferred
+    note: 迁移设计时补一条"事件键不参与淘汰"的验证，并在 8.3 新增一行
+  - severity: minor
+    description: 看板登录依赖邮件送达，未定义投递失败时的可观测指标
+    evidence_ref: decisions/ADR-003-console-auth.md
+    disposition: accepted_risk
+    note: 由"没收到邮件"重试入口与运营者手工发链接兜底；上线后看邮件退信率
+unresolved_assumptions: [ASM-001, ASM-002, ASM-003]
+status_after: draft
+summary: |
+  方案按"先上线、后收敛"分两段：第一段只补六件阻断项，第二段用 Redis Stream + MySQL
+  替换 Kafka/ClickHouse 并合并进程。七项检查全过，无 blocker；三条发现均为迁移前必须补的
+  实测与配置，已标 deferred 并附触发条件。状态保持 draft，待用户确认后转 reviewed。

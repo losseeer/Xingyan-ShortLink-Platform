@@ -1,0 +1,185 @@
+version: 1
+requirement_id: REQ-009
+title: 数据合规与生命周期
+as_of: '2026-10-19'
+source_summary: docs/DESIGN.md 9.6 + 定位卡 v0.1 + 现有验收脚本
+positioning_context: read
+coverage:
+- dimension: actor
+  priority: P0
+  status: explicit
+  value:
+  - 平台运营者
+  - 客户管理员
+  - 购票用户
+  - 监管或客户的安全审查人
+  evidence:
+  - source: docs/DESIGN.md 9.6
+    excerpt: 明文 IP 不落盘：入口处加盐 SHA-256；明细保留 180 天，聚合数据永久
+- dimension: goal
+  priority: P0
+  status: explicit
+  value: 让个人信息的收集、保存、删除都有可执行的边界与可查的证据
+  evidence:
+  - source: 定位卡 v0.1
+    excerpt: do_now / do_not 与 constraints
+- dimension: trigger
+  priority: P0
+  status: explicit
+  value:
+  - 点击事件写入明细
+  - 客户提出删除或导出请求
+  - 到达每日清理时间
+  evidence:
+  - source: docs/DESIGN.md 9.6
+    excerpt: 明文 IP 不落盘：入口处加盐 SHA-256；明细保留 180 天，聚合数据永久
+- dimension: main_flow
+  priority: P0
+  status: explicit
+  value:
+  - 入口处对 IP 做加盐 SHA-256，明文 IP 不落盘
+  - 只保留省/市粒度的地理信息，不保留精确坐标
+  - 明细按 click_time 保留 180 天
+  - 每日清理任务删除超过保留期的明细
+  - 客户提出删除请求时，按 tenant_id 删除其明细与聚合
+  - 客户提出导出请求时，导出该租户的可读格式数据
+  evidence:
+  - source: docs/DESIGN.md 9.6
+    excerpt: 明文 IP 不落盘：入口处加盐 SHA-256；明细保留 180 天，聚合数据永久
+- dimension: acceptance
+  priority: P0
+  status: inferred
+  value: 见 acceptance_criteria
+  evidence:
+  - source: 现有验收脚本 + 定位卡
+    excerpt: 旧口径是'全程模拟数据'，本轮按真实客户数据重写验收
+  reason: 旧口径是'全程模拟数据'，本轮按真实客户数据重写验收
+  confidence: 0.85
+- dimension: data
+  priority: P0
+  status: explicit
+  value:
+    inputs:
+    - tenant_id
+    - 删除或导出请求
+    - 明文 IP（仅在内存中）
+    outputs:
+    - ip_hash
+    - 删除行数与执行时间
+    - 导出文件
+    entities:
+    - ClickEvent
+    - ClickStatMinute
+    - RetentionJob
+    retention: 明细 180 天；聚合永久；操作记录 180 天
+  evidence:
+  - source: docs/DESIGN.md 4.2
+    excerpt: 核心表结构与字段清单
+- dimension: exception
+  priority: P0
+  status: explicit
+  value:
+  - 删除请求指向不存在的租户
+  - 清理任务失败
+  - 导出请求超出范围
+  evidence:
+  - source: docs/DESIGN.md 9.6：地理解析在内存中完成仅存省/市
+    excerpt: 租户合同模板补充'主办方为个人信息处理者'的责任条款
+- dimension: permission
+  priority: P0
+  status: explicit
+  value:
+  - 只有平台运营者可以执行删除与导出
+  - 客户只能请求删除，不能直接操作数据库
+  - 审查人可以查看保留期配置与最近一次清理记录
+  evidence:
+  - source: docs/DESIGN.md 9.4
+    excerpt: 管理 API 租户 Key；跳转接口无鉴权
+- dimension: preconditions
+  priority: P1
+  status: explicit
+  value:
+  - 已与客户签署数据处理协议
+  - 用于哈希的盐已生成并妥善保管
+  evidence:
+  - source: docs/DESIGN.md 9.6
+    excerpt: 明文 IP 不落盘：入口处加盐 SHA-256；明细保留 180 天，聚合数据永久
+- dimension: alternate_flow
+  priority: P1
+  status: explicit
+  value:
+  - 盐轮换
+  evidence:
+  - source: docs/DESIGN.md 9.6
+    excerpt: 明文 IP 不落盘：入口处加盐 SHA-256；明细保留 180 天，聚合数据永久
+- dimension: non_functional
+  priority: P1
+  status: explicit
+  value:
+  - 删除请求在 24 小时内完成，并向客户返回执行结果
+  - 日志中不得出现明文 IP 与完整 origin_url
+  evidence:
+  - source: docs/DESIGN.md 1.3
+    excerpt: SLO 表：可用性 / 延迟 / 丢失率
+- dimension: interface
+  priority: P1
+  status: missing
+  value: null
+  evidence: []
+  reason: 该需求没有对外 HTTP 接口，只有内部任务或运维脚本
+  rule_id: DEF-011
+  review_trigger: 需要被外部系统触发时，按 part_of 补一张接口需求
+- dimension: dependency
+  priority: P1
+  status: explicit
+  value:
+  - REQ-006 明细表
+  - 与客户签署的数据处理协议
+  evidence:
+  - source: docs/DESIGN.md 9.6
+    excerpt: 明文 IP 不落盘：入口处加盐 SHA-256；明细保留 180 天，聚合数据永久
+- dimension: glossary
+  priority: P2
+  status: explicit
+  value:
+  - 加盐哈希
+  - 保留期
+  evidence:
+  - source: 定位卡 v0.1
+    excerpt: 术语表：租户 / 短码 / 归因回传 / 有效点击 / 疑似刷量
+- dimension: trace
+  priority: P2
+  status: explicit
+  value: 定位卡 compliance/data_sensitivity + DESIGN 9.6
+  evidence:
+  - source: 定位卡 compliance/data_sensitivity + DESIGN 9.6
+    excerpt: 定位卡 compliance/data_sensitivity + DESIGN 9.6
+- dimension: risk
+  priority: P2
+  status: explicit
+  value:
+  - 明文 IP 通过应用日志或错误堆栈泄漏
+  - 删除只删了明细，聚合表仍可反推出个体行为
+  evidence:
+  - source: docs/DESIGN.md 9.6
+    excerpt: 明文 IP 不落盘：入口处加盐 SHA-256；明细保留 180 天，聚合数据永久
+- dimension: test_notes
+  priority: P2
+  status: explicit
+  value:
+  - 重复操作：同一删除请求重复提交，第二次返回 200 且行数仍为 0
+  - 空数据：租户没有任何明细时，删除请求返回 200 且删除行数为 0，不报错
+  - 未登录场景不适用：本需求只对运营者开放
+  evidence:
+  - source: rules/default_rules.yaml DEF-015
+    excerpt: 不适用的标准场景必须写明原因
+questions: []
+skipped: []
+defaults_applied:
+- dimension: interface
+  value: 不新增外部接口，只描述内部行为
+  rule_id: DEF-011
+  reason: 过早固定接口形状会锁死实现
+  review_trigger: 需要被外部系统调用时补充接口需求
+conflicts: []
+ready_for_modeling: true

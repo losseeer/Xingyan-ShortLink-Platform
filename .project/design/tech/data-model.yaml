@@ -1,0 +1,236 @@
+version: 1
+storage_selection_ref: SEL-003
+migration_note: |
+  与现有实现相比：click_event 从 ClickHouse 迁到 MySQL（按 click_time 月分区），
+  click_stat_minute 从 SummingMergeTree 改为普通表 + 幂等 upsert，
+  short_link / link_route 从 xsl_00/xsl_01 双分片并为单库（tenant_id 索引替代分片键）。
+  迁移按影子双写 + 回放校验执行，见 tech/migration.md。
+entities:
+  - name: Tenant
+    source_refs: [REQ-001, REQ-002, REQ-008]
+    purpose: 一家主办方客户；所有业务表的隔离键
+    fields:
+      - {name: tenant_id, type: BIGINT, required: true, unique: true, basis: requirement, note: 由运营者创建时分配，不暴露给浏览器}
+      - {name: name, type: VARCHAR(128), required: true, basis: requirement}
+      - {name: contact_email, type: VARCHAR(255), required: true, basis: requirement}
+      - {name: plan, type: VARCHAR(32), required: true, basis: assumption, why_assumed: 免费试点没有套餐，但预留字段避免以后改表, validation: 枚举 free_pilot / paid}
+      - {name: link_quota, type: INT, required: true, basis: requirement, note: REQ-002 配额校验读它}
+      - {name: status, type: TINYINT, required: true, basis: requirement, validation: 0 启用 / 1 停用}
+      - {name: created_at, type: DATETIME, required: true, basis: derived}
+    indexes:
+      - {fields: [tenant_id], kind: primary, reason: 主键与隔离键}
+      - {fields: [status], kind: index, reason: 运营者按状态筛选客户}
+
+  - name: ApiCredential
+    source_refs: [REQ-001]
+    purpose: 租户调用管理 API 的 HMAC 凭据，支持轮换窗口
+    fields:
+      - {name: credential_id, type: BIGINT, required: true, unique: true, basis: derived}
+      - {name: tenant_id, type: BIGINT, required: true, basis: requirement}
+      - {name: api_key, type: VARCHAR(64), required: true, unique: true, basis: requirement}
+      - {name: secret_hash, type: CHAR(64), required: true, basis: requirement, note: 只存哈希，明文仅在创建时返回一次}
+      - {name: expires_at, type: DATETIME, required: false, basis: requirement, note: 轮换后旧凭据 24 小时内仍有效}
+      - {name: created_at, type: DATETIME, required: true, basis: derived}
+    indexes:
+      - {fields: [api_key], kind: unique, reason: 网关按 api_key 查凭据，必须在一次索引命中内完成}
+      - {fields: [tenant_id, expires_at], kind: composite, reason: 轮换时按租户清理过期凭据}
+
+  - name: ShortLink
+    source_refs: [REQ-002, REQ-003]
+    purpose: 链接元数据与归属，管理面的唯一事实源
+    fields:
+      - {name: short_code, type: VARCHAR(12), required: true, unique: true, basis: requirement, validation: 3-12 位，字符集 base62}
+      - {name: tenant_id, type: BIGINT, required: true, basis: requirement}
+      - {name: origin_url, type: VARCHAR(2048), required: true, basis: requirement, validation: 必须 https 且命中白名单}
+      - {name: channel_id, type: VARCHAR(64), required: true, basis: requirement}
+      - {name: campaign_id, type: VARCHAR(64), required: true, basis: requirement}
+      - {name: promoter_id, type: VARCHAR(64), required: false, basis: requirement}
+      - {name: domain, type: VARCHAR(128), required: true, basis: requirement, note: 签发时从 domain_pool 选定，之后不再变}
+      - {name: status, type: TINYINT, required: true, basis: requirement, validation: 0 正常 / 1 停用 / 2 封禁}
+      - {name: expires_at, type: DATETIME, required: false, basis: assumption, why_assumed: 本期不做定时失效，但字段先留, note: 为空表示不过期}
+      - {name: created_at, type: DATETIME, required: true, basis: derived}
+    indexes:
+      - {fields: [short_code], kind: primary, reason: 跳转与管理面都按码查}
+      - {fields: [tenant_id, created_at], kind: composite, reason: 看板链接列表按租户倒序分页}
+      - {fields: [tenant_id, channel_id], kind: composite, reason: 渠道维度聚合与对账按租户+渠道过滤}
+
+  - name: LinkRoute
+    source_refs: [REQ-003, REQ-004]
+    purpose: 数据面读取的路由快照，由 outbox 从 ShortLink 投影
+    fields:
+      - {name: short_code, type: VARCHAR(12), required: true, unique: true, basis: requirement}
+      - {name: tenant_id, type: BIGINT, required: true, basis: requirement}
+      - {name: route_json, type: JSON, required: true, basis: requirement, note: 含 target、归因参数与 rules 编译快照}
+      - {name: access_limit, type: INT, required: false, basis: requirement}
+      - {name: access_used, type: INT, required: true, basis: requirement, note: 频控快照，供计数器重建}
+      - {name: access_used_at, type: DATETIME, required: false, basis: derived}
+      - {name: version, type: BIGINT, required: true, basis: requirement, note: 条件写与缓存 Lua 比较都用它}
+    indexes:
+      - {fields: [short_code], kind: primary, reason: 冷码回源点查}
+      - {fields: [tenant_id], kind: index, reason: 管理面按租户修复与对账}
+
+  - name: RouteRule
+    source_refs: [REQ-004]
+    purpose: 行式规则真源；保存时编译进 LinkRoute.route_json
+    fields:
+      - {name: rule_id, type: BIGINT, required: true, unique: true, basis: derived}
+      - {name: short_code, type: VARCHAR(12), required: true, basis: requirement}
+      - {name: priority, type: INT, required: true, basis: requirement, validation: 同链接内唯一}
+      - {name: match_type, type: VARCHAR(32), required: true, basis: requirement, validation: 枚举 container / device / os / referer}
+      - {name: match_value, type: VARCHAR(64), required: true, basis: requirement}
+      - {name: target_type, type: VARCHAR(32), required: true, basis: requirement, validation: 枚举 h5 / app_scheme / wx_urllink / intermediate}
+      - {name: target_url, type: VARCHAR(2048), required: true, basis: requirement, validation: 受同一份白名单约束}
+    indexes:
+      - {fields: [short_code, priority], kind: unique, reason: 编译与调试都按这条顺序读；重复 priority 必须被数据库挡住}
+
+  - name: DomainPool
+    source_refs: [REQ-002]
+    purpose: 可分发域名与权重；封禁语义是"不再发新码"
+    fields:
+      - {name: domain, type: VARCHAR(128), required: true, unique: true, basis: requirement}
+      - {name: status, type: TINYINT, required: true, basis: requirement, validation: 0 可用 / 2 封禁}
+      - {name: weight, type: INT, required: true, basis: requirement, note: 平手按域名字典序}
+      - {name: switch_time, type: DATETIME, required: false, basis: requirement, note: 被置为封禁的时间}
+    indexes:
+      - {fields: [status, weight, domain], kind: composite, reason: 选域查询按 status → weight → domain 排序}
+    relationships:
+      - {from: DomainPool, to: ShortLink, kind: one_to_many, via: domain}
+
+  - name: CodePool
+    source_refs: [REQ-002]
+    purpose: 预生成未占用的短码，取码与占用在一个事务内
+    fields:
+      - {name: code, type: VARCHAR(12), required: true, unique: true, basis: requirement, note: CSPRNG 生成，非顺序}
+      - {name: status, type: TINYINT, required: true, basis: requirement, validation: 0 可用 / 1 已占用}
+      - {name: created_at, type: DATETIME, required: true, basis: derived}
+    indexes:
+      - {fields: [status, code], kind: composite, reason: 取码用 SELECT ... FOR UPDATE SKIP LOCKED 扫可用码}
+
+  - name: Outbox
+    source_refs: [REQ-002, REQ-003]
+    purpose: 管理面到路由表的可靠投影；重放必须安全
+    fields:
+      - {name: id, type: BIGINT, required: true, unique: true, basis: derived}
+      - {name: aggregate_id, type: VARCHAR(12), required: true, basis: requirement, note: short_code}
+      - {name: payload, type: JSON, required: true, basis: requirement}
+      - {name: version, type: BIGINT, required: true, basis: requirement}
+      - {name: status, type: TINYINT, required: true, basis: requirement, validation: 0 待投递 / 1 已投递 / 2 失败}
+      - {name: retry_count, type: INT, required: true, basis: requirement}
+      - {name: created_at, type: DATETIME, required: true, basis: derived}
+    indexes:
+      - {fields: [status, id], kind: composite, reason: 同步器每轮按 id 升序取 ≤500 行}
+
+  - name: ClickEvent
+    source_refs: [REQ-003, REQ-005, REQ-006, REQ-009]
+    purpose: 点击明细，归因与对账的事实源
+    fields:
+      - {name: event_id, type: CHAR(36), required: true, unique: true, basis: requirement, note: 去重键}
+      - {name: click_id, type: VARCHAR(32), required: false, basis: requirement, note: 等于 URL 上的 xy_click_id；被拦或未生成时为空串}
+      - {name: tenant_id, type: BIGINT, required: true, basis: requirement}
+      - {name: short_code, type: VARCHAR(12), required: true, basis: requirement}
+      - {name: click_time, type: DATETIME(3), required: true, basis: requirement, note: 分区键}
+      - {name: ip_hash, type: CHAR(64), required: true, basis: requirement, note: 每日换盐；不存明文}
+      - {name: user_agent, type: VARCHAR(512), required: true, basis: requirement}
+      - {name: device_type, type: VARCHAR(16), required: true, basis: requirement}
+      - {name: os, type: VARCHAR(16), required: true, basis: requirement}
+      - {name: risk_flags, type: INT, required: true, basis: requirement, note: 位标记，分类只看它}
+      - {name: risk_score, type: SMALLINT, required: true, basis: requirement, note: 只用于展示与排序}
+      - {name: is_bot, type: TINYINT, required: true, basis: requirement}
+      - {name: http_status, type: SMALLINT, required: true, basis: requirement}
+      - {name: feature_version, type: VARCHAR(32), required: true, basis: requirement, note: 没有它就无法区分"改过特征"和"没改"}
+    indexes:
+      - {fields: [event_id], kind: unique, reason: 幂等写入与重放去重}
+      - {fields: [tenant_id, click_time], kind: composite, reason: 看板与回传按租户+时间窗扫}
+      - {fields: [short_code, click_time], kind: composite, reason: 单码对账与渠道聚合}
+      - {fields: [click_id], kind: index, reason: 订单 join；实测点查 0.3-0.5s（CH 口径），MySQL 需重新测量}
+    note: 按月分区，保留 180 天；分区删除替代逐行 DELETE
+
+  - name: ClickStatMinute
+    source_refs: [REQ-006, REQ-007, REQ-008]
+    purpose: 分钟桶聚合，看板与回传共用同一份数字
+    fields:
+      - {name: tenant_id, type: BIGINT, required: true, basis: requirement}
+      - {name: short_code, type: VARCHAR(12), required: true, basis: requirement}
+      - {name: channel_id, type: VARCHAR(64), required: true, basis: requirement}
+      - {name: minute_bucket, type: DATETIME, required: true, basis: requirement, validation: 截断到分钟}
+      - {name: pv, type: INT, required: true, basis: requirement}
+      - {name: valid_pv, type: INT, required: true, basis: requirement, note: 未越界且未命中行为位}
+      - {name: blocked_pv, type: INT, required: true, basis: requirement, note: 由 risk_flags 的超频位统计}
+      - {name: bot_pv, type: INT, required: true, basis: requirement, note: 由 is_bot 统计}
+      - {name: uv_state, type: JSON, required: false, basis: assumption, why_assumed: 精确 UV 需要集合，单机不做 HyperLogLog, note: 试点期按 ip_hash 去重后落基数}
+    indexes:
+      - {fields: [tenant_id, minute_bucket], kind: composite, reason: 看板时间序列}
+      - {fields: [tenant_id, short_code, minute_bucket], kind: unique, reason: 幂等 upsert 的冲突键}
+      - {fields: [tenant_id, channel_id, minute_bucket], kind: composite, reason: 渠道分布查询}
+
+  - name: PushBatch
+    source_refs: [REQ-007]
+    purpose: 回传台账，batch_id 幂等与迟到覆盖的证据
+    fields:
+      - {name: batch_id, type: CHAR(32), required: true, unique: true, basis: requirement, note: 窗口 + 内容哈希}
+      - {name: tenant_id, type: BIGINT, required: true, basis: requirement}
+      - {name: window_start, type: DATETIME, required: true, basis: requirement}
+      - {name: window_end, type: DATETIME, required: true, basis: requirement}
+      - {name: checksum, type: CHAR(64), required: true, basis: requirement}
+      - {name: times_received, type: INT, required: true, basis: requirement}
+      - {name: result, type: VARCHAR(16), required: true, basis: requirement, validation: accepted / duplicated / rejected}
+    indexes:
+      - {fields: [batch_id], kind: primary, reason: 接收端幂等}
+      - {fields: [tenant_id, window_start], kind: composite, reason: 按窗口排查差异}
+
+  - name: OrderRecord
+    source_refs: [REQ-007]
+    purpose: 客户回传的订单，按 click_id 与点击明细 join
+    fields:
+      - {name: order_id, type: VARCHAR(64), required: true, unique: true, basis: requirement, note: 幂等键}
+      - {name: tenant_id, type: BIGINT, required: true, basis: requirement}
+      - {name: click_id, type: VARCHAR(32), required: false, basis: requirement, note: 允许为空，用于暴露缺失}
+      - {name: campaign_id, type: VARCHAR(64), required: true, basis: requirement}
+      - {name: amount, type: "DECIMAL(10,2)", required: true, basis: requirement}
+      - {name: submitted_at, type: DATETIME, required: true, basis: requirement}
+      - {name: times_submitted, type: INT, required: true, basis: requirement}
+    indexes:
+      - {fields: [order_id], kind: primary, reason: 重复提交只加计数}
+      - {fields: [tenant_id, campaign_id], kind: composite, reason: 对账按活动聚合}
+
+  - name: RiskRule
+    source_refs: [REQ-005]
+    purpose: 行为规则的行式真源，编译成位与分数
+    fields:
+      - {name: rule_id, type: BIGINT, required: true, unique: true, basis: derived}
+      - {name: type, type: VARCHAR(32), required: true, basis: requirement, validation: 枚举 ua_headless / ua_bare_curl / no_referer / idc_cidr / rate_exceeded}
+      - {name: value, type: VARCHAR(128), required: true, basis: requirement}
+      - {name: score, type: SMALLINT, required: true, basis: requirement, validation: 0-255}
+      - {name: flag_bit, type: INT, required: true, basis: requirement, validation: 位不可重复}
+      - {name: enabled, type: BOOLEAN, required: true, basis: requirement}
+      - {name: priority, type: INT, required: true, basis: requirement}
+    indexes:
+      - {fields: [enabled, priority], kind: composite, reason: 编译快照按此顺序生成}
+      - {fields: [flag_bit], kind: unique, reason: 两个规则共用一位会让分类无法解释}
+
+  - name: OperatorAuditLog
+    source_refs: [REQ-001, REQ-009]
+    purpose: 运营者的敏感操作留痕（建租户、轮换、删除、恢复）
+    fields:
+      - {name: id, type: BIGINT, required: true, unique: true, basis: derived}
+      - {name: actor, type: VARCHAR(128), required: true, basis: requirement}
+      - {name: action, type: VARCHAR(64), required: true, basis: requirement}
+      - {name: target, type: VARCHAR(128), required: true, basis: requirement}
+      - {name: occurred_at, type: DATETIME, required: true, basis: derived}
+      - {name: detail, type: JSON, required: false, basis: derived, note: 不含明文 IP 与 secret}
+    indexes:
+      - {fields: [occurred_at], kind: index, reason: 按时间排查"谁在什么时候删了什么"}
+
+  - name: RetentionJob
+    source_refs: [REQ-009]
+    purpose: 保留期清理与删除请求的执行记录
+    fields:
+      - {name: job_id, type: BIGINT, required: true, unique: true, basis: derived}
+      - {name: tenant_id, type: BIGINT, required: false, basis: requirement, note: 为空表示全局过期清理}
+      - {name: kind, type: VARCHAR(16), required: true, basis: requirement, validation: retention / delete_request / export}
+      - {name: deleted_rows, type: INT, required: true, basis: requirement}
+      - {name: result, type: VARCHAR(16), required: true, basis: requirement, validation: success / fail}
+      - {name: detail, type: VARCHAR(512), required: false, basis: derived}
+      - {name: ran_at, type: DATETIME, required: true, basis: derived}
+    indexes:
+      - {fields: [tenant_id, ran_at], kind: composite, reason: 客户问"我的删除执行了吗"时按租户查最近一次}

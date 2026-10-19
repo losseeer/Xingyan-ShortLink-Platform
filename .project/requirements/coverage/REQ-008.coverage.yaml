@@ -1,0 +1,182 @@
+version: 1
+requirement_id: REQ-008
+title: 客户看板
+as_of: '2026-10-19'
+source_summary: docs/DESIGN.md 7.2 / 第十章 M3 + 定位卡 v0.1 + 现有验收脚本
+positioning_context: read
+coverage:
+- dimension: actor
+  priority: P0
+  status: explicit
+  value:
+  - 客户管理员
+  - 客户只读成员
+  - 未认证访问者
+  - 平台运营者
+  evidence:
+  - source: docs/DESIGN.md 7.2 / 第十章 M3
+    excerpt: 看板三页只读视图；五条只读统计接口；窗口上限 8 天
+- dimension: goal
+  priority: P0
+  status: explicit
+  value: 让客户自助看到可信的聚合数字，且只看到自己的
+  evidence:
+  - source: 定位卡 v0.1
+    excerpt: do_now / do_not 与 constraints
+- dimension: trigger
+  priority: P0
+  status: explicit
+  value:
+  - 客户登录后打开看板页面
+  - 页面按选定时间窗请求统计接口
+  evidence:
+  - source: docs/DESIGN.md 7.2 / 第十章 M3
+    excerpt: 看板三页只读视图；五条只读统计接口；窗口上限 8 天
+- dimension: main_flow
+  priority: P0
+  status: explicit
+  value:
+  - 客户通过一次性登录链接进入看板
+  - 前端按 24h / 7d 选项请求聚合接口
+  - 接口按 tenant_id 过滤，返回聚合值与查询耗时
+  - 页面渲染链接列表、渠道分布、双指标三块
+  - 页面上的每个数字都能在接口响应中找到同名字段
+  evidence:
+  - source: docs/DESIGN.md 7.2 / 第十章 M3
+    excerpt: 看板三页只读视图；五条只读统计接口；窗口上限 8 天
+- dimension: acceptance
+  priority: P0
+  status: inferred
+  value: 见 acceptance_criteria
+  evidence:
+  - source: 现有验收脚本 + 定位卡
+    excerpt: accept-m3-05 的 0 容差字段比对 + 渲染后 DOM 取值，本轮补上鉴权断言
+  reason: accept-m3-05 的 0 容差字段比对 + 渲染后 DOM 取值，本轮补上鉴权断言
+  confidence: 0.85
+- dimension: data
+  priority: P0
+  status: explicit
+  value:
+    inputs:
+    - tenant_id
+    - from
+    - to
+    - granularity
+    - short_code
+    outputs:
+    - 链接列表与状态
+    - 渠道维度 pv/uv
+    - 时间序列
+    - 有效点击与疑似刷量
+    - meta.query_millis
+    entities:
+    - ClickStatMinute
+    - ShortLink
+    retention: 看板只读聚合，不落额外数据
+  evidence:
+  - source: docs/DESIGN.md 4.2
+    excerpt: 核心表结构与字段清单
+- dimension: exception
+  priority: P0
+  status: explicit
+  value:
+  - 未登录或会话过期
+  - 跨租户
+  - 统计后端不可用
+  - 租户零数据
+  evidence:
+  - source: docs/DESIGN.md 9.1：看板只读统计无需凭据即可访问（已确认为边界）
+    excerpt: 任何能访问入口的人都能读到 pv/uv/渠道这类聚合数字
+- dimension: permission
+  priority: P0
+  status: explicit
+  value:
+  - 未登录用户不能读取任何统计接口
+  - 会话只能读本租户数据
+  - 平台运营者不以客户身份浏览数据，需走带审计的运维入口
+  evidence:
+  - source: docs/DESIGN.md 9.4
+    excerpt: 管理 API 租户 Key；跳转接口无鉴权
+- dimension: preconditions
+  priority: P1
+  status: explicit
+  value:
+  - 租户已开通
+  - 该租户已有至少一条链接或明确接受空状态
+  evidence:
+  - source: docs/DESIGN.md 7.2 / 第十章 M3
+    excerpt: 看板三页只读视图；五条只读统计接口；窗口上限 8 天
+- dimension: alternate_flow
+  priority: P1
+  status: explicit
+  value:
+  - 时间窗超过上限
+  evidence:
+  - source: docs/DESIGN.md 7.2 / 第十章 M3
+    excerpt: 看板三页只读视图；五条只读统计接口；窗口上限 8 天
+- dimension: non_functional
+  priority: P1
+  status: explicit
+  value:
+  - 24h 与 7d 窗口单条接口 P99 < 100ms
+  - 窗口上限 8 天，超出直接 400
+  - 页面首屏不加载任何密钥或写权限凭据
+  evidence:
+  - source: docs/DESIGN.md 1.3
+    excerpt: SLO 表：可用性 / 延迟 / 丢失率
+- dimension: interface
+  priority: P1
+  status: explicit
+  value: 见 docs/DESIGN.md 7.1 / 7.2
+  evidence:
+  - source: docs/DESIGN.md 7.2
+    excerpt: 管理面内部 REST，前缀 /api/v1
+- dimension: dependency
+  priority: P1
+  status: explicit
+  value:
+  - REQ-001 登录与租户隔离
+  - REQ-006 聚合表
+  - REQ-005 风险位
+  evidence:
+  - source: docs/DESIGN.md 7.2 / 第十章 M3
+    excerpt: 看板三页只读视图；五条只读统计接口；窗口上限 8 天
+- dimension: glossary
+  priority: P2
+  status: explicit
+  value:
+  - 双指标
+  - 窗口
+  evidence:
+  - source: 定位卡 v0.1
+    excerpt: 术语表：租户 / 短码 / 归因回传 / 有效点击 / 疑似刷量
+- dimension: trace
+  priority: P2
+  status: explicit
+  value: 定位卡 do_now（看板鉴权）+ DESIGN 7.2/10 章 M3
+  evidence:
+  - source: 定位卡 do_now（看板鉴权）+ DESIGN 7.2/10 章 M3
+    excerpt: 定位卡 do_now（看板鉴权）+ DESIGN 7.2/10 章 M3
+- dimension: risk
+  priority: P2
+  status: explicit
+  value:
+  - 接口对但页面错，问题只有真人打开浏览器才看得见
+  - 长窗口查询拖垮 ClickHouse
+  evidence:
+  - source: docs/DESIGN.md 7.2 / 第十章 M3
+    excerpt: 看板三页只读视图；五条只读统计接口；窗口上限 8 天
+- dimension: test_notes
+  priority: P2
+  status: explicit
+  value:
+  - 并发场景：多客户同时打开看板时，查询不得互相串租户（按 tenant_id 过滤）
+  - 重复操作：同一页面连续刷新 10 次，数字不得漂移
+  evidence:
+  - source: rules/default_rules.yaml DEF-015
+    excerpt: 不适用的标准场景必须写明原因
+questions: []
+skipped: []
+defaults_applied: []
+conflicts: []
+ready_for_modeling: true

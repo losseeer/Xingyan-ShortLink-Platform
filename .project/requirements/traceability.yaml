@@ -1,0 +1,185 @@
+version: 1
+as_of: '2026-10-19'
+entries:
+- source: 定位卡 v0.1（看板鉴权与租户隔离）+ DESIGN 6.1/9.4
+  source_type: document
+  requirement_id: REQ-001
+  version: v0.1
+  acceptance_criteria:
+  - AC-001
+  - AC-002
+  - AC-003
+  - AC-004
+  - AC-005
+  - AC-006
+  - AC-007
+  realization:
+  - sl-gateway/（HMAC、时间戳、nonce）
+  - scripts/accept-m1-04.sh
+  status: linked
+  note: 未实现：AC-005（看板登录）；AC-006/AC-007 的边界断言依赖网关时间窗配置
+- source: 定位卡 do_now（公网可用）+ DESIGN 5.1/9.2/9.5
+  source_type: document
+  requirement_id: REQ-002
+  version: v0.1
+  acceptance_criteria:
+  - AC-010
+  - AC-011
+  - AC-012
+  - AC-013
+  - AC-014
+  - AC-015
+  - AC-016
+  - AC-017
+  realization:
+  - sl-admin/（签发、双分片轴、outbox）
+  - sl-common/（短码、归因拼接）
+  - scripts/accept-m1-06.sh
+  status: linked
+  note: 现有实现与验收脚本均已存在
+- source: 定位卡 criticality（开票日不能挂）+ DESIGN 5.2/8.3
+  source_type: document
+  requirement_id: REQ-003
+  version: v0.1
+  acceptance_criteria:
+  - AC-020
+  - AC-021
+  - AC-022
+  - AC-023
+  - AC-024
+  - AC-025
+  - AC-026
+  - AC-027
+  realization:
+  - sl-jump/（三级读、302、WAL）
+  - scripts/accept-m1-07.sh
+  - scripts/drill-8-3.sh
+  status: linked
+  note: 现有实现与验收脚本均已存在
+- source: DESIGN 6.2/2.1 + 定位卡 do_now
+  source_type: document
+  requirement_id: REQ-004
+  version: v0.1
+  acceptance_criteria:
+  - AC-030
+  - AC-031
+  - AC-032
+  - AC-033
+  - AC-034
+  - AC-035
+  realization:
+  - sl-jump/（规则编译产物、一级决策、中间页）
+  - scripts/accept-m2-35.sh
+  status: linked
+  note: 未实现：AC-030（wx_urllink 需微信开放平台资质）
+- source: DESIGN 5.3/6.4 + DEVELOPMENT_PLAN 二-D 七条口径
+  source_type: document
+  requirement_id: REQ-005
+  version: v0.1
+  acceptance_criteria:
+  - AC-040
+  - AC-041
+  - AC-042
+  - AC-043
+  - AC-044
+  - AC-045
+  - AC-046
+  realization:
+  - sl-jump/（Redis 窗口频控）
+  - scripts/accept-m2-13.sh
+  status: linked
+  note: 未实现：AC-043/AC-044（risk_flags 与评分层属 M4-02..M4-04）
+- source: DESIGN 6.3/8.4 + 定位卡 data_loss
+  source_type: document
+  requirement_id: REQ-006
+  version: v0.1
+  acceptance_criteria:
+  - AC-050
+  - AC-051
+  - AC-052
+  - AC-053
+  - AC-054
+  - AC-055
+  realization:
+  - sl-consumer/（批量幂等写）
+  - sl-jump/（WAL）
+  - scripts/accept-m1-09.sh
+  status: linked
+  note: 现有实现与验收脚本均已存在
+- source: DESIGN 6.3/6.4 + README M3-03/M3-04
+  source_type: document
+  requirement_id: REQ-007
+  version: v0.1
+  acceptance_criteria:
+  - AC-060
+  - AC-061
+  - AC-062
+  - AC-063
+  - AC-064
+  - AC-065
+  - AC-066
+  realization:
+  - sl-consumer/（归因回传）
+  - sl-mock/（接收端）
+  - scripts/accept-m3-03.sh
+  - scripts/accept-m3-04.sh
+  - scripts/recon-attribution.sh
+  status: linked
+  note: 现有实现与验收脚本均已存在
+- source: 定位卡 do_now（看板鉴权）+ DESIGN 7.2/10 章 M3
+  source_type: document
+  requirement_id: REQ-008
+  version: v0.1
+  acceptance_criteria:
+  - AC-070
+  - AC-071
+  - AC-072
+  - AC-073
+  - AC-074
+  - AC-075
+  - AC-076
+  realization:
+  - sl-console-web/（Vue3 三页）
+  - scripts/accept-m3-05.sh
+  status: linked
+  note: 未实现：AC-070/AC-074（看板鉴权与跨租户拦截）
+- source: 定位卡 compliance/data_sensitivity + DESIGN 9.6
+  source_type: document
+  requirement_id: REQ-009
+  version: v0.1
+  acceptance_criteria:
+  - AC-080
+  - AC-081
+  - AC-082
+  - AC-083
+  - AC-084
+  - AC-085
+  realization: []
+  status: partially_linked
+  note: 未实现：AC-080..AC-085（保留期清理、按租户删除与导出均未实现）
+- source: 定位卡 constraints + DESIGN 8.3/8.5
+  source_type: document
+  requirement_id: REQ-010
+  version: v0.1
+  acceptance_criteria:
+  - AC-090
+  - AC-091
+  - AC-092
+  - AC-093
+  - AC-094
+  realization:
+  - scripts/backup.sh
+  - scripts/restore-verify.sh
+  - scripts/drill-8-3.sh
+  status: linked
+  note: 未实现：AC-092（告警到人仅设计，未落地）
+orphans:
+  sources_without_requirement: []
+  requirements_without_source: []
+  acceptance_without_test:
+  - AC-070/AC-074（看板鉴权）尚无对应验收脚本
+  - AC-080..AC-085（数据生命周期）尚无对应验收脚本
+  - AC-092..AC-094（告警与演练记录）部分由 drill-8-3.sh 覆盖，告警段未覆盖
+warnings:
+- linked 只表示'有实现与脚本可指'，不表示当前分支上全部跑绿。
+- acceptance_without_test 列出的是本轮新写、现有脚本覆盖不到的断言。

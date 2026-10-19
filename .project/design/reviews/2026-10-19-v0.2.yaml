@@ -1,0 +1,69 @@
+version: 1
+reviewed_at: 2026-10-19
+reviewer: buddy（自审，待用户确认）
+design_version: v0.2
+decision: approve
+checks:
+  - id: C1
+    item: 每条选型的 basis 都可追溯
+    passed: true
+    note: 10 条选型中 constraint/requirement 型全部有 source_ref；user_choice 型指向 README/Makefile/现状。v0.2 未改选型
+    evidence_ref: tech/stack.yaml
+  - id: C2
+    item: 所有 assumption 都写了 impact_if_wrong 与 mitigation
+    passed: true
+    note: ASM-001..004 四条均含 impact_if_wrong、mitigation 与 revisit_when
+    evidence_ref: current.yaml#assumptions
+  - id: C3
+    item: 上游每条 AC 在 coverage 里都有登记，且没有标 covered 却无人认领
+    passed: true
+    note: 67/67 登记；65 covered、2 partial。skill 的 validate_bundle.py 只校验 examples，本项目交叉检查由 _check_bundle.py 承担，已通过
+    evidence_ref: current.yaml#coverage
+  - id: C4
+    item: 上游 constraints 与本方案的冲突已全部处置
+    passed: true
+    note: 4 条冲突：CONF-001/002/003 resolved（CONF-003 的处置改为 ADR-005），CONF-004 accepted_risk
+    evidence_ref: current.yaml#constraint_conflicts
+  - id: C5
+    item: 数据模型的每个字段都能追到需求，或显式标注 derived / assumption
+    passed: true
+    note: 15 个实体全部带 basis；2 个 assumption 字段带 why_assumed
+    evidence_ref: tech/data-model.yaml
+  - id: C6
+    item: 每个 http 接口的错误分支覆盖了对应 AC 里的异常场景
+    passed: true
+    note: 15 条 http 接口均给出错误码；IF-003 的 SL-4291（登录邮件频控）不对应上游 AC，属实现自保
+    evidence_ref: tech/interfaces.yaml
+  - id: C7
+    item: 涉及 UI 时，每个页面能落到至少一条 REQ
+    passed: true
+    note: prototype.needed=false；IF-019 的 page_ref=dashboard 覆盖 REQ-008
+    evidence_ref: current.yaml#prototype
+findings:
+  - severity: major
+    description: 上线推迟约 6 周，且上线与迁移风险叠在同一次切换上；迁移后没有"旧拓扑已在线"这条退路
+    evidence_ref: decisions/ADR-005-refactor-before-pilot.md
+    disposition: accepted_risk
+    note: 用户明确否决 ADR-004 的顺序，接受该代价；风险由阶段 0 的四条硬门槛与阶段 1 的双写对账分摊
+  - severity: major
+    description: 止损点触发时计划回退到 ADR-004 的顺序，但该路径需要用户事先知情，否则会被读成"偷偷改方案"
+    evidence_ref: current.yaml#open_questions
+    disposition: deferred
+    note: 已列为 Q1，等待用户确认；未确认前不得静默执行该回退
+  - severity: minor
+    description: 阶段 0 的 MySQL 点查与聚合门槛（2s / 500ms）来自经验值，没有在等量级数据上验证过
+    evidence_ref: tech/migration.md
+    disposition: deferred
+    note: 阶段 0 本身就是为了量这两条；若门槛不合理，在阶段 0 结束时校准并记录原因
+  - severity: minor
+    description: 双写期旧 CH/Kafka 与新 MySQL/Stream 并存，8C/16G 可能不足
+    evidence_ref: decisions/ADR-005-refactor-before-pilot.md
+    disposition: deferred
+    note: 阶段 0 的压测会给出资源峰值；不足则临时升配，不缩验证范围
+unresolved_assumptions: [ASM-001, ASM-002, ASM-003]
+status_after: draft
+summary: |
+  v0.2 只改顺序，不改选型：按 ADR-005 先收敛运行时（合并进程、去 Kafka/CH/分片），
+  再补六件阻断项，最后一次性上线；阶段 0 设四条硬门槛，阶段 1 第 4 周设止损点。
+  七项检查全过，无 blocker；最大风险是上线推迟与"上线+迁移"风险叠加，已记为 accepted_risk。
+  状态保持 draft，待用户确认后转 reviewed。

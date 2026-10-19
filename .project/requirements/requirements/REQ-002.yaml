@@ -1,0 +1,181 @@
+id: REQ-002
+title: 短链签发与域名治理
+version: v0.1
+status: draft
+type: functional
+priority: must
+user_story: 作为客户管理员，我要把一个购票页地址和渠道信息提交上来、拿到一条可以立刻投放到抖音/微博的短链，以便运营同学不用每次找我拼参数。
+actors:
+  - 客户管理员
+  - 客户系统（调用方）
+  - 平台运营者
+  - 购票用户
+goal: 把"长 URL + 渠道身份"稳定地变成一条可分发、可追溯的短链
+value: 客户自己就能签发，且每一条链接都能回答"是谁、为哪个渠道发的"
+source: 定位卡 do_now（公开可用）+ DESIGN 5.1/4.1/9.2/9.5
+preconditions:
+  - 租户已开通且凭据有效
+  - 域名池中至少有一个 status=0 的域名
+triggers:
+  - 客户系统调用创建链接接口
+  - 客户在管理入口提交自定义短码
+main_flow:
+  - 接收 origin_url、channel_id、campaign_id、promoter_id 与可选的自定义短码
+  - 校验 origin_url 为 https 且命中星演域或客户备案白名单
+  - 校验 tenant 配额未用尽
+  - 从短码池取一个未使用的码，或占用自定义码
+  - 按 status=0 → weight 降序 → 域名字典序选出生效域名
+  - 在一个事务内写 short_link 与 link_route，并写 outbox 事件
+  - 返回 short_url（https://<domain>/<code>）与 short_code
+alternate_flows:
+  - name: 使用自定义短码
+    when: 请求携带 custom_code
+    steps:
+      - 校验长度 3–12、命中保留字表或敏感词则返回 400
+      - 用 SETNX 占用该码，失败返回 409 且不消耗池内码
+  - name: 域名池读不到
+    when: 域名表查询超时或返回空
+    steps:
+      - 使用 XSL_LINK_BASE_DOMAIN 作为兜底域
+      - 指标 xsl_domain_pool_total{result=fallback|empty_pool} 加一
+exception_flows:
+  - name: 目标地址不在白名单
+    when: origin_url 不是 https，或域名不在星演域与客户备案白名单内
+    steps:
+      - 返回 400，错误码 SL-4102，响应体不含内部白名单内容
+      - 不占用短码，不写任何链接记录
+  - name: 配额用尽
+    when: 该租户已签发链接数达到配额
+    steps:
+      - 返回 429，错误码 SL-4290，响应头带 Retry-After
+      - 不占用短码
+  - name: 短码池水位过低
+    when: 可用码少于池容量的 20%
+    steps:
+      - 创建请求仍然成功
+      - 指标 xsl_code_pool_watermark 低于阈值并触发告警
+data:
+  inputs:
+    - origin_url
+    - channel_id
+    - campaign_id
+    - promoter_id
+    - custom_code
+    - tenant_id（由网关注入）
+  outputs:
+    - short_code
+    - short_url
+    - domain
+    - created_at
+  entities:
+    - ShortLink
+    - LinkRoute
+    - DomainPool
+    - CodePool
+    - Outbox
+  retention: 链接元数据保留至租户注销后 180 天
+permission:
+  - 只有持有效凭据的租户可以创建链接，且只能创建到自己的 tenant_id
+  - 平台运营者可以封禁域名，但不能代替客户创建链接而不留痕
+non_functional:
+  - 创建接口 P99 < 100ms（单实例、目标负载 10 QPS）
+  - 短码在租户内唯一，全平台不重复
+  - 签发失败不得静默返回成功：响应中没有 short_code 即视为失败
+acceptance_criteria:
+  - id: AC-010
+    scenario: happy_path
+    requirement_id: REQ-002
+    given: 租户配额充足，白名单包含目标域
+    when: 提交合法的 https 购票页地址与渠道参数
+    then:
+      - 返回 200 且含 3–12 位 short_code
+      - short_url 的域名来自域名池
+      - 用该 short_url 请求跳转得到 302
+  - id: AC-011
+    scenario: duplicate
+    requirement_id: REQ-002
+    given: 自定义短码 abc123 已被占用
+    when: 另一个请求再次提交 abc123
+    then:
+      - 返回 409
+      - 池内可用码数量不变
+  - id: AC-012
+    scenario: boundary
+    requirement_id: REQ-002
+    given: 提交的自定义短码长度为 2 或 13
+    when: 调用创建接口
+    then:
+      - 返回 400，错误码 SL-4100
+      - 不产生链接记录
+  - id: AC-013
+    scenario: permission_denied
+    requirement_id: REQ-002
+    given: 目标域名是未备案的第三方域
+    when: 提交该地址创建链接
+    then:
+      - 返回 400，错误码 SL-4102
+      - 响应体不含白名单条目
+  - id: AC-014
+    scenario: boundary
+    requirement_id: REQ-002
+    given: 租户配额已用尽
+    when: 继续提交创建请求
+    then:
+      - 返回 429，错误码 SL-4290
+      - 已签发链接数量不增加
+  - id: AC-015
+    scenario: network_failure
+    requirement_id: REQ-002
+    given: MySQL 不可达
+    when: 提交创建请求
+    then:
+      - 返回 500，错误码 SL-5000
+      - 响应体中没有 short_code，调用方无法误以为成功
+  - id: AC-016
+    scenario: other
+    requirement_id: REQ-002
+    given: 域名池中 xy2.test 被置为 status=2
+    when: 新建一条链接
+    then:
+      - 新链接使用 xy1.test 或 xy3.test
+      - 已存在的 xy2.test 链接仍然返回 302
+  - id: AC-017
+    scenario: unauthenticated
+    requirement_id: REQ-002
+    given: 请求未携带签名头
+    when: 调用创建链接接口
+    then:
+      - 返回 401，错误码 SL-4001
+      - 池内可用码数量不变
+out_of_scope:
+  - 批量签发（一次请求创建多条）
+  - 链接有效期与定时失效
+  - 客户自定义域名接入
+dependencies:
+  - REQ-001 租户与凭据
+  - REQ-003 跳转（验收依赖）
+assumptions:
+  - 试点期客户链接数量在千级，池容量足够，不做动态扩容
+open_questions:
+  - 客户是否需要"同一长 URL + 同渠道复用同一条短码"，当前按每次新建处理
+risks:
+  - description: 白名单校验只做前缀匹配可被 https://星演域.evil.com 绕过
+    level: high
+    mitigation: 按解析后的 host 精确匹配，禁止后缀匹配
+    probe: 用构造域名提交一次，确认返回 400
+test_notes:
+  - 空数据场景不适用：创建动作必然产生一条记录
+  - 并发场景见 AC-011，两个请求同时占用同一自定义码只允许一个成功
+glossary:
+  - term: 短码池
+    definition: 预生成、未占用的短码集合，取码与占用在同一事务内完成
+  - term: 域名池
+    definition: 可分发短链的域名集合，按 status、weight、域名字典序选出
+trace:
+  source: 定位卡 do_now（公网可用）+ DESIGN 5.1/9.2/9.5
+  source_type: document
+  related: [REQ-001, REQ-003]
+  realization: []
+updated_at: 2026-10-19
+history:
+  - v0.1

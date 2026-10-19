@@ -1,0 +1,186 @@
+version: 1
+requirement_id: REQ-010
+title: 可运维基线：备份、告警与降级演练
+as_of: '2026-10-19'
+source_summary: docs/DESIGN.md 8.3 / 8.5 + 定位卡 v0.1 + 现有验收脚本
+positioning_context: read
+coverage:
+- dimension: actor
+  priority: P0
+  status: explicit
+  value:
+  - 平台运营者
+  - 客户管理员
+  - 云主机与对象存储
+  evidence:
+  - source: docs/DESIGN.md 8.3 / 8.5
+    excerpt: 8.3 六行降级预案；备份 = mysqldump 三库 + ClickHouse BACKUP 两张表
+- dimension: goal
+  priority: P0
+  status: explicit
+  value: 把"出事之后怎么办"从文档里的表格变成每月真的跑过一遍的动作
+  evidence:
+  - source: 定位卡 v0.1
+    excerpt: do_now / do_not 与 constraints
+- dimension: trigger
+  priority: P0
+  status: explicit
+  value:
+  - 每日备份时间到达
+  - 指标越过阈值
+  - 每月演练时间到达
+  - 一次版本上线完成
+  evidence:
+  - source: docs/DESIGN.md 8.3 / 8.5
+    excerpt: 8.3 六行降级预案；备份 = mysqldump 三库 + ClickHouse BACKUP 两张表
+- dimension: main_flow
+  priority: P0
+  status: explicit
+  value:
+  - 每日对 MySQL 三库与 ClickHouse 两张表执行备份
+  - 备份前后各取一次行数，不相等则中止并告警
+  - 备份文件上传到对象存储，保留最近 30 天
+  - 指标越过阈值时在 5 分钟内推送到人
+  - 每月把备份读回到一次性环境，逐表比对行数与关键指标
+  - 每月按 8.3 表跑一遍降级演练并记录秒数
+  evidence:
+  - source: docs/DESIGN.md 8.3 / 8.5
+    excerpt: 8.3 六行降级预案；备份 = mysqldump 三库 + ClickHouse BACKUP 两张表
+- dimension: acceptance
+  priority: P0
+  status: inferred
+  value: 见 acceptance_criteria
+  evidence:
+  - source: 现有验收脚本 + 定位卡
+    excerpt: 原验收是 drill-8-3.sh 36/36 与 make backup/restore-verify，本轮补告警断言
+  reason: 原验收是 drill-8-3.sh 36/36 与 make backup/restore-verify，本轮补告警断言
+  confidence: 0.85
+- dimension: data
+  priority: P0
+  status: explicit
+  value:
+    inputs:
+    - 备份时间窗
+    - 指标阈值
+    - 告警接收人
+    outputs:
+    - 备份文件与清单
+    - 告警消息
+    - 演练记录
+    entities:
+    - BackupRun
+    - AlertRule
+    - DrillRecord
+    retention: 备份保留 30 天；演练记录保留 12 个月
+  evidence:
+  - source: docs/DESIGN.md 4.2
+    excerpt: 核心表结构与字段清单
+- dimension: exception
+  priority: P0
+  status: explicit
+  value:
+  - 备份失败
+  - 备份前后行数不一致
+  - 告警渠道不可达
+  evidence:
+  - source: README：备份前后各取一次全库行数、不相等就停住
+    excerpt: 读回：16 张表逐表行数与清单精确相等；CH 影子表比完即 DROP
+- dimension: permission
+  priority: P0
+  status: explicit
+  value:
+  - 只有平台运营者可以执行恢复与修改阈值
+  - 客户不能访问备份文件
+  evidence:
+  - source: docs/DESIGN.md 9.4
+    excerpt: 管理 API 租户 Key；跳转接口无鉴权
+- dimension: preconditions
+  priority: P1
+  status: explicit
+  value:
+  - 云主机与对象存储已开通
+  - 告警接收渠道（IM 或短信）可用
+  evidence:
+  - source: docs/DESIGN.md 8.3 / 8.5
+    excerpt: 8.3 六行降级预案；备份 = mysqldump 三库 + ClickHouse BACKUP 两张表
+- dimension: alternate_flow
+  priority: P1
+  status: explicit
+  value:
+  - 备份窗口与业务高峰重叠
+  evidence:
+  - source: docs/DESIGN.md 8.3 / 8.5
+    excerpt: 8.3 六行降级预案；备份 = mysqldump 三库 + ClickHouse BACKUP 两张表
+- dimension: non_functional
+  priority: P1
+  status: explicit
+  value:
+  - 备份耗时 < 60 秒（当前数据量 1.7G）
+  - 恢复读回耗时 < 120 秒
+  - 告警从越阈值到送达 < 5 分钟
+  evidence:
+  - source: docs/DESIGN.md 1.3
+    excerpt: SLO 表：可用性 / 延迟 / 丢失率
+- dimension: interface
+  priority: P1
+  status: missing
+  value: null
+  evidence: []
+  reason: 该需求没有对外 HTTP 接口，只有内部任务或运维脚本
+  rule_id: DEF-011
+  review_trigger: 需要被外部系统触发时，按 part_of 补一张接口需求
+- dimension: dependency
+  priority: P1
+  status: explicit
+  value:
+  - 对象存储与告警渠道
+  - REQ-006 的明细表与聚合表
+  evidence:
+  - source: docs/DESIGN.md 8.3 / 8.5
+    excerpt: 8.3 六行降级预案；备份 = mysqldump 三库 + ClickHouse BACKUP 两张表
+- dimension: glossary
+  priority: P2
+  status: explicit
+  value:
+  - 恢复读回
+  - 降级演练
+  evidence:
+  - source: 定位卡 v0.1
+    excerpt: 术语表：租户 / 短码 / 归因回传 / 有效点击 / 疑似刷量
+- dimension: trace
+  priority: P2
+  status: explicit
+  value: 定位卡 constraints + DESIGN 8.3/8.5
+  evidence:
+  - source: 定位卡 constraints + DESIGN 8.3/8.5
+    excerpt: 定位卡 constraints + DESIGN 8.3/8.5
+- dimension: risk
+  priority: P2
+  status: explicit
+  value:
+  - 备份文件与数据库在同一台主机，主机整机故障时一起丢
+  - 告警阈值照抄演示值，真实流量下持续误报导致被静音
+  evidence:
+  - source: docs/DESIGN.md 8.3 / 8.5
+    excerpt: 8.3 六行降级预案；备份 = mysqldump 三库 + ClickHouse BACKUP 两张表
+- dimension: test_notes
+  priority: P2
+  status: explicit
+  value:
+  - 空数据场景：新环境首次备份时表为空，备份应成功且清单为 0 行
+  - 重复操作：同一天重复执行备份，不得覆盖已成功的那份清单
+  - 越权：客户无权执行恢复或修改阈值，相关入口只在运维通道
+  - 未登录场景不适用：备份与告警由系统任务执行，没有用户会话
+  evidence:
+  - source: rules/default_rules.yaml DEF-015
+    excerpt: 不适用的标准场景必须写明原因
+questions: []
+skipped: []
+defaults_applied:
+- dimension: interface
+  value: 不新增外部接口，只描述内部行为
+  rule_id: DEF-011
+  reason: 过早固定接口形状会锁死实现
+  review_trigger: 需要被外部系统调用时补充接口需求
+conflicts: []
+ready_for_modeling: true

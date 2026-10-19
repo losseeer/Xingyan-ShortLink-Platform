@@ -1,0 +1,154 @@
+id: REQ-010
+title: 可运维基线：备份、告警与降级演练
+version: v0.1
+status: draft
+type: non_functional
+priority: must
+user_story: 作为唯一的运维者，我要在故障发生时先被叫醒、再知道从哪恢复，而不是等客户打电话告诉我"链接打不开了"。
+actors:
+  - 平台运营者
+  - 客户管理员
+  - 云主机与对象存储
+goal: 把"出事之后怎么办"从文档里的表格变成每月真的跑过一遍的动作
+value: 10-15h/周的预算下，可恢复性和被告知的能力比多一个功能重要
+source: 定位卡 constraints（备份/监控/维护预算）+ DESIGN 8.3/8.5
+preconditions:
+  - 云主机与对象存储已开通
+  - 告警接收渠道（IM 或短信）可用
+triggers:
+  - 每日备份时间到达
+  - 指标越过阈值
+  - 每月演练时间到达
+  - 一次版本上线完成
+main_flow:
+  - 每日对 MySQL 三库与 ClickHouse 两张表执行备份
+  - 备份前后各取一次行数，不相等则中止并告警
+  - 备份文件上传到对象存储，保留最近 30 天
+  - 指标越过阈值时在 5 分钟内推送到人
+  - 每月把备份读回到一次性环境，逐表比对行数与关键指标
+  - 每月按 8.3 表跑一遍降级演练并记录秒数
+alternate_flows:
+  - name: 备份窗口与业务高峰重叠
+    when: 备份任务开始时跳转 QPS 超过 500
+    steps:
+      - 备份延后到下一个低峰窗口
+      - 记录延后原因，不跳过当日备份
+exception_flows:
+  - name: 备份失败
+    when: mysqldump 或 ClickHouse BACKUP 返回非零
+    steps:
+      - 保留失败日志与已生成的部分文件
+      - 立即告警，不覆盖上一份成功备份
+  - name: 备份前后行数不一致
+    when: 备份期间有大量写入导致计数变化
+    steps:
+      - 中止本次备份并标记为不可用
+      - 告警并说明是计数不一致而不是备份失败
+  - name: 告警渠道不可达
+    when: IM webhook 返回非 2xx
+    steps:
+      - 回退到短信或邮件
+      - 记录一条投递失败日志
+data:
+  inputs:
+    - 备份时间窗
+    - 指标阈值
+    - 告警接收人
+  outputs:
+    - 备份文件与清单
+    - 告警消息
+    - 演练记录
+  entities:
+    - BackupRun
+    - AlertRule
+    - DrillRecord
+  retention: 备份保留 30 天；演练记录保留 12 个月
+permission:
+  - 只有平台运营者可以执行恢复与修改阈值
+  - 客户不能访问备份文件
+non_functional:
+  - 备份耗时 < 60 秒（当前数据量 1.7G）
+  - 恢复读回耗时 < 120 秒
+  - 告警从越阈值到送达 < 5 分钟
+acceptance_criteria:
+  - id: AC-090
+    scenario: happy_path
+    requirement_id: REQ-010
+    given: 数据库与对象存储可用
+    when: 执行一次每日备份
+    then:
+      - 生成 MySQL dump 与 ClickHouse 备份文件
+      - 备份前后行数清单相等
+      - 文件出现在对象存储的当日目录
+  - id: AC-091
+    scenario: other
+    requirement_id: REQ-010
+    given: 一份前一日备份
+    when: 执行恢复读回
+    then:
+      - 16 张表逐表行数与清单相等
+      - ClickHouse 影子表六项指标落在备份区间
+      - 现有数据未被修改
+  - id: AC-092
+    scenario: boundary
+    requirement_id: REQ-010
+    given: 跳转 5xx 比例在 1 分钟内超过 1%
+    when: 告警规则评估
+    then:
+      - 5 分钟内收到一条告警
+      - 告警内容含时间窗、错误率与受影响实例
+  - id: AC-093
+    scenario: network_failure
+    requirement_id: REQ-010
+    given: 对象存储不可达
+    when: 执行每日备份
+    then:
+      - 本地备份文件保留
+      - 告警说明是上传失败，不是备份失败
+  - id: AC-094
+    scenario: other
+    requirement_id: REQ-010
+    given: 8.3 降级预案表共 6 行
+    when: 执行一次全表演练
+    then:
+      - 每行都有停止期间的行为断言
+      - 每行都有恢复秒数
+      - 演练记录写入文档并可被下一次对照
+out_of_scope:
+  - 多区域容灾切换
+  - 自动化故障注入平台
+  - 7×24 值班
+dependencies:
+  - 对象存储与告警渠道
+  - REQ-006 的明细表与聚合表
+assumptions:
+  - 试点期数据量 < 10G，单机备份与读回可在 2 分钟内完成
+open_questions:
+  - 告警接收渠道选 IM 还是短信，取决于是否愿意为短信付费
+risks:
+  - description: 备份文件与数据库在同一台主机，主机整机故障时一起丢
+    level: high
+    mitigation: 备份上传到对象存储，本地仅保留最近一份
+    probe: 关闭本地目录后从对象存储恢复一次
+  - description: 告警阈值照抄演示值，真实流量下持续误报导致被静音
+    level: medium
+    mitigation: 阈值按试点第一周的真实分布校准，并记录调整原因
+    probe: 用一周真实数据回放，统计误报次数
+test_notes:
+  - 空数据场景：新环境首次备份时表为空，备份应成功且清单为 0 行
+  - 重复操作：同一天重复执行备份，不得覆盖已成功的那份清单
+  - 越权：客户无权执行恢复或修改阈值，相关入口只在运维通道
+  - 未登录场景不适用：备份与告警由系统任务执行，没有用户会话
+glossary:
+  - term: 恢复读回
+    definition: 把备份灌进一次性环境并逐表比对，验证备份可用而不是只验证文件存在
+  - term: 降级演练
+    definition: 主动停掉一个依赖，断言系统行为与恢复时间，再恢复
+trace:
+  source: 定位卡 constraints + DESIGN 8.3/8.5
+  source_type: document
+  related: [REQ-006, REQ-008]
+  realization: []
+updated_at: 2026-10-19
+history:
+  - v0.1

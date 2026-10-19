@@ -1,0 +1,188 @@
+version: 1
+requirement_id: REQ-007
+title: 归因回传与订单对账
+as_of: '2026-10-19'
+source_summary: docs/DESIGN.md 6.3 / 6.4 + 定位卡 v0.1 + 现有验收脚本
+positioning_context: read
+coverage:
+- dimension: actor
+  priority: P0
+  status: explicit
+  value:
+  - 客户管理员
+  - 客户系统（接收回传、提交订单）
+  - 平台运营者
+  evidence:
+  - source: docs/DESIGN.md 6.3 / 6.4
+    excerpt: 事实源取 click_event 明细 FINAL 现算 pv/uv/valid_pv/bot_pv
+- dimension: goal
+  priority: P0
+  status: explicit
+  value: 让"点击"与"订单"在同一个键上可 join，并把差异量显式报出来
+  evidence:
+  - source: 定位卡 v0.1
+    excerpt: do_now / do_not 与 constraints
+- dimension: trigger
+  priority: P0
+  status: explicit
+  value:
+  - 定时任务到达回传周期
+  - 运营者手工触发一次回传
+  - 客户提交一批订单
+  evidence:
+  - source: docs/DESIGN.md 6.3 / 6.4
+    excerpt: 事实源取 click_event 明细 FINAL 现算 pv/uv/valid_pv/bot_pv
+- dimension: main_flow
+  priority: P0
+  status: explicit
+  value:
+  - 每 5 分钟回看最近 3 个已关闭分钟
+  - 从 click_event 明细现算 pv、uv、valid_pv、bot_pv
+  - 用"窗口 + 内容哈希"生成 batch_id 与校验和
+  - 带签名推送到客户接收端
+  - 客户落库并按 batch_id 幂等
+  - 客户把订单按 click_id 回传或写入约定表
+  - 对账工具按 campaign 计算传输差异与 join 命中率
+  evidence:
+  - source: docs/DESIGN.md 6.3 / 6.4
+    excerpt: 事实源取 click_event 明细 FINAL 现算 pv/uv/valid_pv/bot_pv
+- dimension: acceptance
+  priority: P0
+  status: inferred
+  value: 见 acceptance_criteria
+  evidence:
+  - source: 现有验收脚本 + 定位卡
+    excerpt: 原验收是 accept-m3-03/04，本轮保留 0 容差与两组负向样本
+  reason: 原验收是 accept-m3-03/04，本轮保留 0 容差与两组负向样本
+  confidence: 0.85
+- dimension: data
+  priority: P0
+  status: explicit
+  value:
+    inputs:
+    - tenant_id
+    - campaign_id
+    - window_start
+    - window_end
+    - order_id
+    - click_id
+    - order_amount
+    outputs:
+    - batch_id
+    - checksum
+    - pv
+    - uv
+    - valid_pv
+    - bot_pv
+    - 对账差异与 join 命中率
+    entities:
+    - ClickStatMinute
+    - PushBatch
+    - Order
+    retention: 推送台账保留 180 天；订单保留 180 天
+  evidence:
+  - source: docs/DESIGN.md 4.2
+    excerpt: 核心表结构与字段清单
+- dimension: exception
+  priority: P0
+  status: explicit
+  value:
+  - 校验和不匹配
+  - 签名或时间窗非法
+  - 接收端不可达
+  - 订单引用不存在的 click_id
+  evidence:
+  - source: README：batch_id 由'窗口 + 内容 hash'算出，迟到变全的那一版是覆盖
+    excerpt: 同 batch_id 重投只加 times_received（数值不重复计入）
+- dimension: permission
+  priority: P0
+  status: explicit
+  value:
+  - 只有平台可以触发回传，客户不能伪造批次
+  - 客户只能看到本租户的对账结果
+  evidence:
+  - source: docs/DESIGN.md 9.4
+    excerpt: 管理 API 租户 Key；跳转接口无鉴权
+- dimension: preconditions
+  priority: P1
+  status: explicit
+  value:
+  - 点击明细已落库
+  - 客户的接收端与订单接口可达
+  evidence:
+  - source: docs/DESIGN.md 6.3 / 6.4
+    excerpt: 事实源取 click_event 明细 FINAL 现算 pv/uv/valid_pv/bot_pv
+- dimension: alternate_flow
+  priority: P1
+  status: explicit
+  value:
+  - 运营者手工触发
+  - 迟到事件补齐
+  evidence:
+  - source: docs/DESIGN.md 6.3 / 6.4
+    excerpt: 事实源取 click_event 明细 FINAL 现算 pv/uv/valid_pv/bot_pv
+- dimension: non_functional
+  priority: P1
+  status: explicit
+  value:
+  - 单轮回传取数在 10 分钟窗口内读明细 < 10,000 行，耗时 < 50ms
+  - 回传失败不得静默：连续 3 轮 error 必须告警
+  evidence:
+  - source: docs/DESIGN.md 1.3
+    excerpt: SLO 表：可用性 / 延迟 / 丢失率
+- dimension: interface
+  priority: P1
+  status: explicit
+  value: 见 docs/DESIGN.md 7.1 / 7.2
+  evidence:
+  - source: docs/DESIGN.md 7.2
+    excerpt: 管理面内部 REST，前缀 /api/v1
+- dimension: dependency
+  priority: P1
+  status: explicit
+  value:
+  - REQ-006 明细与聚合
+  - 客户接收端接口契约
+  evidence:
+  - source: docs/DESIGN.md 6.3 / 6.4
+    excerpt: 事实源取 click_event 明细 FINAL 现算 pv/uv/valid_pv/bot_pv
+- dimension: glossary
+  priority: P2
+  status: explicit
+  value:
+  - 归因回传
+  - join 命中率
+  evidence:
+  - source: 定位卡 v0.1
+    excerpt: 术语表：租户 / 短码 / 归因回传 / 有效点击 / 疑似刷量
+- dimension: trace
+  priority: P2
+  status: explicit
+  value: DESIGN 6.3/6.4 + README M3-03/M3-04
+  evidence:
+  - source: DESIGN 6.3/6.4 + README M3-03/M3-04
+    excerpt: DESIGN 6.3/6.4 + README M3-03/M3-04
+- dimension: risk
+  priority: P2
+  status: explicit
+  value:
+  - '"没数"与"丢数"无法区分，最坏失败伪装成 0 差异'
+  - 订单重复提交把 join 命中率的分母抬高
+  evidence:
+  - source: docs/DESIGN.md 6.3 / 6.4
+    excerpt: 事实源取 click_event 明细 FINAL 现算 pv/uv/valid_pv/bot_pv
+- dimension: test_notes
+  priority: P2
+  status: explicit
+  value:
+  - 空数据场景：窗口内零点击时不得推送空批次，且不得把上一轮数值重发
+  - 网络失败场景：接收端不可达时，本轮不重试到阻塞下一轮
+  - 越权场景：客户 A 触发客户 B 的回传，按签名中的租户与请求体不一致返回 403，不产生批次
+  evidence:
+  - source: rules/default_rules.yaml DEF-015
+    excerpt: 不适用的标准场景必须写明原因
+questions: []
+skipped: []
+defaults_applied: []
+conflicts: []
+ready_for_modeling: true

@@ -1,0 +1,163 @@
+id: REQ-005
+title: 频控与疑似刷量标记
+version: v0.1
+status: draft
+type: functional
+priority: must
+user_story: 作为客户，我不想让脚本把一条链接刷到几十万点击、把渠道数据搅浑；作为平台运营者，我要能说清"这一批点击为什么被判成异常"，而不是只有一个总分。
+actors:
+  - 购票用户
+  - 脚本或爬虫
+  - 客户管理员
+  - 平台运营者
+goal: 把异常流量挡在配额之外，并在数据里留下可复核的判定依据
+value: 归因数据可信才有继续付费的理由；但判定不能改变用户能否买到票
+source: 定位卡 do_not（验证码不做）+ DESIGN 5.3/6.4 + DEVELOPMENT_PLAN 二-D
+preconditions:
+  - 链接已签发且未过期
+  - 频控阈值已按租户配置
+triggers:
+  - 同一短码 + 同一 IP 哈希在一个时间窗内连续访问
+  - 请求头呈现自动化特征（headless、裸 curl、无 Referer）
+main_flow:
+  - 从 nginx 覆盖写入的 X-Real-IP 取客户端 IP，加盐哈希
+  - 用 Redis Lua 在窗口内自增并设置首次过期
+  - 未越界时返回 302，并扣减链接配额
+  - 越界时返回 429，不扣减配额
+  - 计算 risk_flags 位与 risk_score，两者分别写入事件
+  - 事件照常进入链路，被拦点击的 click_id 为空串
+alternate_flows:
+  - name: 规则全部关闭
+    when: 租户把行为规则全部置为 disabled
+    steps:
+      - risk_flags 为 0，risk_score 为 0
+      - 跳转结果与开启规则前完全一致
+exception_flows:
+  - name: Redis 不可达
+    when: 频控脚本调用失败
+    steps:
+      - 退化为进程内计数，阈值按实例数分摊
+      - 跳转不返回 5xx
+      - 指标 xsl_jump_rate_limit_total{mode="local"} 加一
+  - name: 计数器丢失
+    when: Redis 键被驱逐或实例重启
+    steps:
+      - 用 link_route.access_used 快照重建初始值
+      - 剩余额度按"快照已用 + 保守缓冲"计算，宁可少放不可超放
+data:
+  inputs:
+    - short_code
+    - ip_hash
+    - user_agent
+    - referer
+    - risk_rule 快照
+  outputs:
+    - http_status
+    - risk_flags
+    - risk_score
+    - is_bot
+  entities:
+    - RiskRule
+    - ClickEvent
+    - LinkRoute
+  retention: 风险判定随点击明细保留 180 天
+permission:
+  - 只有平台运营者可以修改全局规则表
+  - 客户只能查看本租户的规则命中统计
+non_functional:
+  - 频控判断增加的单次耗时 < 1ms（Redis 往返计在内）
+  - 分数不参与任何分类判定，分类只读 risk_flags 与 is_bot
+acceptance_criteria:
+  - id: AC-040
+    scenario: happy_path
+    requirement_id: REQ-005
+    given: 阈值设为 30 次/分钟，当前窗口已访问 10 次
+    when: 同一 IP 再访问 1 次
+    then:
+      - 返回 302
+      - 事件中 risk_flags 为 0
+  - id: AC-041
+    scenario: boundary
+    requirement_id: REQ-005
+    given: 同一 IP 在同一窗口已访问达到阈值
+    when: 再访问 1 次
+    then:
+      - 返回 429
+      - 配额已用数量不增加
+  - id: AC-042
+    scenario: permission_denied
+    requirement_id: REQ-005
+    given: 请求伪造 X-Forwarded-For 为不同地址
+    when: 连续访问超过阈值
+    then:
+      - 仍然返回 429
+      - 判定使用的是 nginx 覆盖写入的 X-Real-IP
+  - id: AC-043
+    scenario: other
+    requirement_id: REQ-005
+    given: 某次点击被频控拦下
+    when: 查询 ClickHouse 明细
+    then:
+      - 该行存在，http_status 为 429
+      - click_id 为空串
+      - risk_flags 中含"超频"位
+  - id: AC-044
+    scenario: other
+    requirement_id: REQ-005
+    given: 行为评分规则（UA、Referer、CIDR）全部关闭，入口频控保持不变
+    when: 用同一批已知形态流量重放
+    then:
+      - 行为类 risk_flags 位全为 0
+      - 302 与 429 的分布与规则开启前逐条一致
+  - id: AC-045
+    scenario: network_failure
+    requirement_id: REQ-005
+    given: Redis 停止
+    when: 连续访问 50 次
+    then:
+      - 5xx 数量为 0
+      - 指标 mode=local 的计数大于 0
+  - id: AC-046
+    scenario: duplicate
+    requirement_id: REQ-005
+    given: 同一批点击事件被重放
+    when: 消费端再次写入
+    then:
+      - 明细行数不变
+      - risk_flags 不被旧事件覆盖成 0
+out_of_scope:
+  - 验证码或人机核验页
+  - 模型化判定（UA 分布突变、点击-下单时间差聚类）
+  - 按 IP 段封禁整个 C 段
+dependencies:
+  - REQ-003 跳转路径
+  - REQ-006 事件落库
+assumptions:
+  - 试点期以规则层为主，不引入第三方 IP 库，IDC 段用可配 CIDR 表模拟
+open_questions:
+  - 客户可接受的误拦比例尚未量化；当前按"宁可少放不可超放"处理
+risks:
+  - description: risk_score 继续被当作分类依据，导致看板口径静默漂移
+    level: high
+    mitigation: 分类只读 risk_flags 与 is_bot，分数只用于展示与排序
+    probe: 给同一批数据分别按分数阈值与位标记统计，确认两套结果在规则变化后不再相等
+  - description: 频控窗口与配额快照不一致，恢复后放出超额点击
+    level: medium
+    mitigation: 快照 + 保守缓冲重建，重建动作计数并可查
+    probe: 手工删除 Redis 键后连打 100 次，核对放行数不超过剩余额度
+test_notes:
+  - 空数据场景不适用：频控只在有请求时触发
+  - 未登录场景不适用：跳转面无登录态
+glossary:
+  - term: 风险位
+    definition: risk_flags 中的一个二进制位，表示命中了哪一类规则；与分数相互独立
+  - term: 保守缓冲
+    definition: 计数器重建时预留的一部分额度，避免恢复瞬间超放
+trace:
+  source: DESIGN 5.3/6.4 + DEVELOPMENT_PLAN 二-D 七条口径
+  source_type: document
+  related: [REQ-003, REQ-006, REQ-008]
+  realization: []
+updated_at: 2026-10-19
+history:
+  - v0.1

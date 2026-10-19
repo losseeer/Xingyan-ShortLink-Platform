@@ -1,0 +1,174 @@
+id: REQ-006
+title: 点击事件落库与分钟聚合
+version: v0.1
+status: draft
+type: functional
+priority: must
+user_story: 作为客户，我第二天回来看数据时，希望"昨天点了多少次"和实际发生的次数一致；作为平台运营者，我不希望 Kafka 抖一下就有几百次点击永久消失。
+actors:
+  - 购票用户
+  - 平台运营者
+  - 客户管理员
+goal: 把每一次点击可靠地变成一条可查询的明细，并按分钟聚合成看板能直接读的数
+value: 归因与对账都建立在这张明细表上；丢一条就是少一个可解释的订单来源
+source: DESIGN 6.3/8.4 + README 模块职责 + 定位卡 data_loss
+preconditions:
+  - 跳转路径已产生点击事件
+  - 消费端与 ClickHouse 可用
+triggers:
+  - jump 投递一条点击事件
+  - Kafka 不可达，事件落入本地 WAL
+  - 分钟边界到达，聚合任务写入分钟表
+main_flow:
+  - jump 生成 event_id 与 click_id 后投递到 Kafka
+  - producer 按大小或时间攒批发送
+  - consumer 批量拉取，按 event_id 去重后写入 click_event
+  - ClickHouse 以 async_insert 方式落盘
+  - 分钟任务把明细聚合成 click_stat_minute
+  - 消费成功后提交 offset
+alternate_flows:
+  - name: Kafka 不可达
+    when: 投递失败或超时
+    steps:
+      - 事件写入本地 WAL 文件
+      - 指标 xsl_jump_clickevent_total{result="wal"} 加一
+      - 跳转仍然返回 302
+  - name: Kafka 恢复
+    when: 投递重新成功
+    steps:
+      - 后台线程按写入顺序重放 WAL
+      - 重放成功后删除已投递行
+      - 指标 xsl_jump_wal_replayed_total 增加
+exception_flows:
+  - name: ClickHouse 写入失败
+    when: 插入返回异常或超时
+    steps:
+      - 不提交 offset，消息保留在 Kafka
+      - 指标 xsl_consumer_ch_posts_total{result="fail"} 加一
+      - 恢复后继续消费，明细行数补齐
+  - name: 重复事件
+    when: 同一 event_id 被投递两次
+    steps:
+      - 写入被去重，明细行数不增加
+      - event_id 保留在表中可查
+  - name: 事件体构造失败
+    when: 必要字段缺失或类型非法
+    steps:
+      - 不写入明细，记录结构化错误日志
+      - 指标 xsl_jump_clickevent_total{result="build_error"} 加一
+data:
+  inputs:
+    - event_id
+    - click_id
+    - short_code
+    - tenant_id
+    - click_time
+    - ip_hash
+    - user_agent
+    - device_type
+    - os
+    - risk_flags
+    - risk_score
+    - http_status
+  outputs:
+    - click_event 行
+    - click_stat_minute 行
+  entities:
+    - ClickEvent
+    - ClickStatMinute
+  retention: 明细 180 天，分钟聚合永久
+permission:
+  - 事件写入只允许消费端执行，客户与运营者都不能直接写明细
+  - 客户只能通过看板接口读聚合，不直接读明细
+non_functional:
+  - 端到端可见延迟 < 30 秒（正常链路实测 2 秒）
+  - 事件丢失率 < 0.01%
+  - 消费端追赶吞吐 > 20,000 events/s
+acceptance_criteria:
+  - id: AC-050
+    scenario: happy_path
+    requirement_id: REQ-006
+    given: 链路正常，已产生 1000 次点击
+    when: 等待 60 秒后统计明细
+    then:
+      - click_event 行数为 1000
+      - 每分钟聚合的 pv 合计为 1000
+  - id: AC-051
+    scenario: network_failure
+    requirement_id: REQ-006
+    given: Kafka 被暂停 19 秒
+    when: 期间持续点击 348 次，随后恢复 Kafka
+    then:
+      - WAL 文件中有 348 行
+      - 恢复后明细恰好新增 348 行
+      - 跳转 5xx 数量为 0
+  - id: AC-052
+    scenario: duplicate
+    requirement_id: REQ-006
+    given: 同一条 event_id 已写入明细
+    when: 再次消费同一事件
+    then:
+      - click_event 行数不变
+      - 该 event_id 仍可查到一行
+  - id: AC-053
+    scenario: network_failure
+    requirement_id: REQ-006
+    given: ClickHouse 停止 16 秒
+    when: 期间产生 517 次点击
+    then:
+      - 消费端不提交 offset
+      - ClickHouse 恢复后明细新增 517 行
+  - id: AC-054
+    scenario: boundary
+    requirement_id: REQ-006
+    given: 一条链接在 59 秒与 61 秒各产生一次点击
+    when: 查询分钟聚合
+    then:
+      - 两次点击落在两个不同的分钟桶
+      - 两个桶的 pv 各为 1
+  - id: AC-055
+    scenario: other
+    requirement_id: REQ-006
+    given: 一次正常点击生成了 Location
+    when: 对照该 Location 上的 xy_click_id 与明细中的 click_id
+    then:
+      - 两者逐字符相同
+out_of_scope:
+  - 实时流式计算（Flink 等）
+  - 明细的全文检索
+  - 超过 180 天的明细查询
+dependencies:
+  - REQ-003 跳转
+  - click_event 表结构变更需走幂等迁移
+assumptions:
+  - 试点期日点击 1 万，单分区 Kafka 足够，不提前扩分区
+open_questions:
+  - 明细保留 180 天后是否需要归档到对象存储，取决于客户是否会查半年前数据
+risks:
+  - description: 批量写入失败但 offset 已提交，造成静默丢数
+    level: high
+    mitigation: 写入成功后才提交 offset；失败计数进指标并告警
+    probe: 停 ClickHouse 后打点，核对恢复前后行数差
+  - description: WAL 磁盘写满导致点击事件无法兜底
+    level: medium
+    mitigation: 监控 xsl_jump_wal_backlog_bytes，超过阈值告警
+    probe: 手工填满测试卷，确认告警触发且跳转仍返回 302
+test_notes:
+  - 空数据场景：新租户零点击时聚合表无行，看板应返回 0 而不是 500（见 REQ-008）
+  - 重复操作：同一 event_id 重复消费只保留一行（见 AC-052）
+  - 越权写入不适用：明细只由消费端写入，客户与运营者都没有写入口
+  - 未登录场景不适用：事件链没有用户会话，写入由服务身份完成
+  - 并发场景：两个 consumer 实例同时消费同一分区时，去重必须仍然成立
+glossary:
+  - term: WAL
+    definition: jump 本地按行追加的事件文件，Kafka 不可达时兜底，恢复后重放
+  - term: 分钟桶
+    definition: 按 click_time 截断到分钟的一组点击，聚合表的行单位
+trace:
+  source: DESIGN 6.3/8.4 + 定位卡 data_loss
+  source_type: document
+  related: [REQ-003, REQ-005, REQ-007, REQ-008]
+  realization: []
+updated_at: 2026-10-19
+history:
+  - v0.1

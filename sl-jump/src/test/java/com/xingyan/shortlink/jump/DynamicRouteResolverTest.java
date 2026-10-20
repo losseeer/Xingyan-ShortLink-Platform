@@ -74,7 +74,8 @@ class DynamicRouteResolverTest {
         resolver = new DynamicRouteResolver(routes, counter, rateLimiter,
                 new ClickEventProducer(kafka, new WalQueue("/tmp/xsl-jump-dyn-test-wal"), mapper,
                         new SimpleMeterRegistry(), "shortlink-click"),
-                new SnowflakeIdGenerator(), mapper, new SimpleMeterRegistry(), ua,
+                new SnowflakeIdGenerator(), mapper, new SimpleMeterRegistry(),
+                com.xingyan.shortlink.jump.ua.UaFeatureSource.fixed(ua, new SimpleMeterRegistry()),
                 new MockUrlLinkProvider(),
                 com.xingyan.shortlink.jump.risk.RiskTestService.withDefaults(riskReg, "headlesschrome,curl/"),
                 "test-salt", FIXED_NOON);

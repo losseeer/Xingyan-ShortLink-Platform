@@ -4,6 +4,7 @@ import com.fasterxml.jackson.databind.ObjectMapper;
 import com.xingyan.shortlink.common.id.SnowflakeIdGenerator;
 import com.xingyan.shortlink.common.route.RouteConfig;
 import com.xingyan.shortlink.common.route.UaClassifier;
+import com.xingyan.shortlink.jump.ua.UaFeatureSource;
 import com.xingyan.shortlink.jump.event.ClickEventProducer;
 import com.xingyan.shortlink.jump.risk.RateLimiter;
 import com.xingyan.shortlink.jump.risk.RiskService;
@@ -33,12 +34,12 @@ public class Direct302Resolver extends JumpChain {
                              SnowflakeIdGenerator idGenerator,
                              ObjectMapper mapper,
                              MeterRegistry registry,
-                             UaClassifier uaClassifier,
+                             UaFeatureSource features,
                              UrlLinkProvider urlLinkProvider,
                              RiskService risk,
                              @Value("${xsl.jump.ip-salt:local-dev-salt}") String ipSalt) {
         super(routes, accessCounter, rateLimiter, clickEvents, idGenerator, mapper, registry,
-                uaClassifier, urlLinkProvider, risk, ipSalt);
+                features, urlLinkProvider, risk, ipSalt);
     }
 
     @Override

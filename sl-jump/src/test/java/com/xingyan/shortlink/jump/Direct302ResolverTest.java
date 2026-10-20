@@ -66,7 +66,8 @@ class Direct302ResolverTest {
         io.micrometer.core.instrument.simple.SimpleMeterRegistry riskReg = new io.micrometer.core.instrument.simple.SimpleMeterRegistry();
         // 规则表在单测里不连库：给一份固定快照（生产默认那两条），评分分支本身由 RiskScorerTest 对着快照测
         resolver = new Direct302Resolver(routes, counter, rateLimiter, producer, new SnowflakeIdGenerator(),
-                mapper, new SimpleMeterRegistry(), uaClassifier, new MockUrlLinkProvider(),
+                mapper, new SimpleMeterRegistry(), com.xingyan.shortlink.jump.ua.UaFeatureSource.fixed(
+                        uaClassifier, new SimpleMeterRegistry()), new MockUrlLinkProvider(),
                 com.xingyan.shortlink.jump.risk.RiskTestService.withDefaults(riskReg, "headlesschrome,curl/"),
                 "test-salt");
     }

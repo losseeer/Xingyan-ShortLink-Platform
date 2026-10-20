@@ -144,7 +144,7 @@ M2（动态路由与防刷）进行中。**M2-00 资源预算重排 + 跳转 P99
 **动态路由主线（M2-30…M2-36）已于 2026-10-04 收口**，M2 的出口标准"UA 重放脚本全绿"由 `scripts/accept-m2-35.sh` **87/87** 达成：
 
 - **规则双轨**（M2-31）：`route_rule` 是管理面行式真源，保存时编译进 `link_route.route_json.rules` 成为数据面唯一读取源；`PUT /links/{code}/rules` 整体替换，非法规则 400 且**不占短码**，PATCH 元数据不会静默清空规则。
-- **UA/容器特征引擎**（M2-32）：特征表只在 `sl-jump/application.yml` 里有一份（代码不留默认表，配错启动即失败），容器与设备是两次独立判定；`click_event.device_type/os` 从恒为空串变成真取值，且**规则条件值 = 事件取值 = CH 聚合字面量**同一套词汇表（这条贯通性由 `accept-m2-32.sh` 断言）。
+- **UA/容器特征引擎**（M2-32）：特征表**原先**只在 `sl-jump/application.yml` 里有一份（代码不留默认表，配错启动即失败），容器与设备是两次独立判定；`click_event.device_type/os` 从恒为空串变成真取值，且**规则条件值 = 事件取值 = CH 聚合字面量**同一套词汇表（这条贯通性由 `accept-m2-32.sh` 断言）。**M4-05 起真源换成 `xsl_base.ua_feature`**：yml 退成启动初值与兜底（那份的启动校验原样保留），改一段 token 不用重打镜像、不用重启，"配错就起不来"换成"配错就存不进 + 读侧跳过并计数"，理由与形状见 [DESIGN 6.2](docs/DESIGN.md) 那条 M4-05 与 `docs/iterations/ITER-M4.md` §4。
 - **一级决策 + 中间页 + 真开关**（M2-33）：按 priority 取首条命中，四类 target 各自决定 302 还是 200 中间页（`Cache-Control: no-store`——页里带着本次点击的 `xy_click_id`，缓存过就把 A 的 click_id 发给 B）；`xsl.jump.mode` 从注释变成条件装配，默认 `dynamic`，`XSL_JUMP_MODE=direct302 make up` 一键退回纯 302。
 - **mock 购票页**（M2-34）：302 的终点在本地真的能打开（443 + 自签证书 + hosts 一条），query 与 `#fragment` 由页内 JS 回显。
 
@@ -165,4 +165,20 @@ M2 收口时留下的待办里，**归因回传（M3-03）、端到端归因对�
 **M3-09 降级演练已于 2026-10-15 把 8.3 那张表逐行跑完**（`scripts/drill-8-3.sh` **36/36**，存档 `bench/reports/2026-10-15-1501-m3-drill-8-3.md`），DESIGN 第十章那行 M3 的三条出口标准到此全部达成。这一格的价值不在"跑了一遍"，而在**三条只有把容器停下来才浮出来的事实**，它们改写了文档原来的写法：**① `restart: always` 只管"进程自己死了"**——`docker kill` 之后 20s 仍停在 `exited`（Docker 把人为停止排除在重启策略之外），而容器内 PID 1 被 `kill -9` 之后 19s 自动回 healthy、期间 474 击零 5xx；**② 管理面没有熔断器**——MySQL 挂时创建链接确实不会静默成功（500 + `SL-5000`、响应里没有 `short_code`），但快慢不稳（本轮 0s，上一次排练同一处耗满 30s 才由客户端放弃），所以 8.3 那句"管理面熔断"已改成"快速失败"；**③ 回源那条预案只有冷码才走到**——热码被 Caffeine 全接住，第一版把断言挂在热码上量到 `route_lookup{level="db"}` 0→0，那不是没回源而是没必要回源。顺带把 Redis 挂时的**代价**量出来了：可用性不掉（零 5xx、302 全拿到），**每击 44ms → 560ms**，因为每一击都要先等 Redis 调用失败才回落。**M3 十格到此全部收口**；不在 8.3 六行内的两项形态（Redis 停机期间那次配置变更的收敛、宣发平台不可达时 consumer 继续消费）照实留在 `docs/iterations/ITER-M3.md` §6 并各附解除条件，不当成已覆盖。
 
 **M4 已于 2026-10-15 定范围开工（反作弊真的能数）**。三条先说清楚的口径：**① 事实与分数分开**——现在 `blocked_pv = countIf(risk_score >= 25)`，而 25 恰好是「超频」那一层唯一的贡献值，评分层一上线把 UA 异常的 +20 也加进同一个数，`>= 25` 就不再等于「被频控拦下」、看板与对账口径会**静默漂移**；所以分类改由新增的 `risk_flags` 位标记承担，分数只用于展示与排序（这条改动牵到 DESIGN 6.4 三条公式、`StatsService` 的算式和 `accept-m3-05.sh`/`accept-m2-13.sh` 两条旧断言，属契约变更，四个旧脚本要重跑）。**② 本期只标记、不处置**——5.3 那句「score ≥ 40 → 返回验证码页」不做，改为单独断言「跳转结果不受评分影响」。**③ 先量数字再选路**——`click_event` 是**不带版本列的 `ReplacingMergeTree**，「重插同键行来修正 `is_bot`」到底留哪一条、以及在 48M 行表上回填一列的代价，文档里都没有实测过，而它们决定第 4 层走旁路标记表还是重建迁移，所以 M4-00 排在所有实现之前。任务表（M4-00…M4-11）与七条落地口径见 [docs/DEVELOPMENT_PLAN.md](docs/DEVELOPMENT_PLAN.md) 二-D。
+
+**M4-00…M4-05 已于 2026-10-20 收口（判定依据从代码搬进库，且改一次不用重启）**。四件事各自有数字：
+**M4-00** 先把两个决策用的数字量出来——48,358,427 行 / 1.69 GiB 的副本上**一次全表 `ALTER UPDATE` 是 1–2 秒**（比原估计低两个数量级），
+而**不带版本列的 `ReplacingMergeTree` 是"后写入的那条赢"**，不是"留版本最大的"（原表一行未动，用的是同引擎副本表；
+存档 `bench/reports/2026-10-20-1105-m4-00-probe.md`）。**M4-01/02** 把 `risk_flags` 四个事实位与 `feature_version` 落进明细表并端到端写通，
+历史行回填实测 1 行 / 2s 且幂等复跑不再发 mutation（`scripts/risk-backfill.sh`）。**M4-03/04** 规则进了 `xsl_base.risk_rule`
+（四类各一行，默认只开两条并注明"为什么另外两条默认关"），jump 读带 TTL 的编译快照 + last-known-good：
+部署态实测关掉 `ua_headless` 之后**同一串 UA 的下一击 0s 就改掉判定**（不等 TTL），而四击**全是 302**——
+"评分层不改跳转结果"这条由响应码守住（存档 `bench/reports/2026-10-20-1232-m4-034-risk-e2e.md`）。
+**M4-05** 特征表进了 `xsl_base.ua_feature`：加一段 token 后 `device_type` 从 `unknown` 变 `alipay`（不重启、不重打镜像），
+`feature_version` 的 `ua-` 段跟着换版，**复原后精确回到同一个哈希**——它是内容哈希而不是写入时刻
+（存档 `bench/reports/2026-10-20-1252-m4-05-ua-hot-reload.md`）。
+两条字典共用一条失效广播 `xsl:risk:evict`，载荷是常量 `reload`（语义定成"判定依据变了，去重读字典"，不带判别位）。
+运维入口：`GET/PUT /api/v1/risk/rules` 与 `GET/PUT /api/v1/ua/features`，都在管理面直连 8030，全局字典、不带 `X-Tenant-Id`、不对看板开放。
+还欠的是**出数那一侧**：看板与回传的公式仍按 `risk_score >= 25` 读（M4-07 换），验收脚本 `accept-m4-08.sh` 也还没写。
+详见 [docs/iterations/ITER-M4.md](docs/iterations/ITER-M4.md)。
 

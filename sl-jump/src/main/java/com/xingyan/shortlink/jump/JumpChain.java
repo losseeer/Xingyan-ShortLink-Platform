@@ -6,6 +6,7 @@ import com.xingyan.shortlink.common.event.ClickEvent;
 import com.xingyan.shortlink.common.id.SnowflakeIdGenerator;
 import com.xingyan.shortlink.common.route.RouteConfig;
 import com.xingyan.shortlink.common.route.UaClassifier;
+import com.xingyan.shortlink.jump.ua.UaFeatureSource;
 import com.xingyan.shortlink.jump.event.ClickEventProducer;
 import com.xingyan.shortlink.jump.risk.ClientIdentity;
 import com.xingyan.shortlink.jump.risk.RateLimiter;
@@ -48,7 +49,7 @@ abstract class JumpChain implements JumpResolver {
     private final SnowflakeIdGenerator idGenerator;
     private final ObjectMapper mapper;
     private final MeterRegistry registry;
-    private final UaClassifier uaClassifier;
+    private final UaFeatureSource features;
     private final UrlLinkProvider urlLinkProvider;
     private final RiskService risk;
     private final String ipSalt;
@@ -60,7 +61,7 @@ abstract class JumpChain implements JumpResolver {
                         SnowflakeIdGenerator idGenerator,
                         ObjectMapper mapper,
                         MeterRegistry registry,
-                        UaClassifier uaClassifier,
+                        UaFeatureSource features,
                         UrlLinkProvider urlLinkProvider,
                         RiskService risk,
                         String ipSalt) {
@@ -71,7 +72,7 @@ abstract class JumpChain implements JumpResolver {
         this.idGenerator = idGenerator;
         this.mapper = mapper;
         this.registry = registry;
-        this.uaClassifier = uaClassifier;
+        this.features = features;
         this.urlLinkProvider = urlLinkProvider;
         this.risk = risk;
         this.ipSalt = ipSalt;
@@ -98,13 +99,16 @@ abstract class JumpChain implements JumpResolver {
         String ipHash = ClientIdentity.hash(ipSalt, ip);
         String userAgent = header(request, "User-Agent");
         // 分类在这里做一次并传下去：跳转路径是被测出的瓶颈，不在每个分支各扫一遍 UA。
-        UaClassifier.Profile profile = uaClassifier.classify(userAgent);
+        // 一次请求只取一份特征表快照：判定用的表和写进 feature_version 的版本必须是同一份，
+        // 取两次就可能在换版那一刻记到一个"没参与这次判定"的版本上（M4-05）。
+        UaClassifier ua = features.classifier();
+        UaClassifier.Profile profile = ua.classify(userAgent);
         RateLimiter.Decision limited = rateLimiter.check(code, ipHash, rc.rateLimitPerMinute());
         if (!limited.allowed()) {
             // 被拦的点击没有跳转目标，也就没有 URL 上的 xy_click_id —— click_id 留空串而不是造一个：
             // 对账时"查不到订单"和"这一击压根没落到落地页"必须是两件事（区分方式见 DESIGN 4.2 注释）
             publish(buildEvent(code, rc, "", String.valueOf(idGenerator.nextId()), ipHash, request, profile,
-                    risk.evaluate(userAgent, header(request, "Referer"), ip, true)));
+                    ua.fingerprint(), risk.evaluate(userAgent, header(request, "Referer"), ip, true)));
             return count(JumpDecision.rateLimited("访问过于频繁，请稍后再试", limited.retryAfterSeconds()));
         }
 
@@ -121,7 +125,7 @@ abstract class JumpChain implements JumpResolver {
         // M4-04：评分在"这次点击去哪儿"全部决定完之后才做，且它的结果只进事件、不进响应——
         // 本期只标记不处置（DESIGN 5.3），这条顺序本身就是"评分改不了跳转结果"的实现证据（验收另有断言）。
         publish(buildEvent(code, rc, merged.clickId(), merged.traceId(), ipHash, request, profile,
-                risk.evaluate(userAgent, header(request, "Referer"), ip, false)));
+                ua.fingerprint(), risk.evaluate(userAgent, header(request, "Referer"), ip, false)));
         return count(deliver(target, merged.url(), urlLink));
     }
 
@@ -159,7 +163,8 @@ abstract class JumpChain implements JumpResolver {
     }
 
     private ClickEvent buildEvent(String code, RouteConfig rc, String clickId, String traceId, String ipHash,
-                                  HttpServletRequest request, UaClassifier.Profile profile, RiskScorer.Outcome outcome) {
+                                  HttpServletRequest request, UaClassifier.Profile profile, String uaVersion,
+                                  RiskScorer.Outcome outcome) {
         ClickEvent ev = new ClickEvent();
         ev.setEventId(UUID.randomUUID().toString());
         ev.setShortCode(code);
@@ -187,7 +192,7 @@ abstract class JumpChain implements JumpResolver {
         // M4-05 的热更新与 M4-08 的"关一条规则那一位必须归零"都要靠这列自证。
         ev.setRiskFlags(outcome.flags());
         ev.setIsBot(outcome.bot() ? 1 : 0);
-        ev.setFeatureVersion("ua-" + uaClassifier.fingerprint() + "+rs-" + outcome.snapshotVersion());
+        ev.setFeatureVersion("ua-" + uaVersion + "+rs-" + outcome.snapshotVersion());
         ev.setTenantId(rc.tenantId());
         return ev;
     }

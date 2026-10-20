@@ -27,7 +27,7 @@
 | M4-02 risk_flags 列与消息体 | 计划内 | ✅ 完成（2026-10-20） | DDL 走 `make ch-schema` 幂等加列（新卷建表即带、老卷 `ADD COLUMN IF NOT EXISTS`，现在 20 列）；`ClickEvent` 两字段 + `ClickHouseWriter.toRow` 两列 + `UaClassifier.fingerprint()`（构造时算一次的 8 位短哈希）+ `JumpChain` 落 `ua-<hash>`；历史行按 M4-00 的数字**回填一次**（`scripts/risk-backfill.sh`，实测待回填 1 行 / 2s / 复跑根本不发 mutation），不留双口径兼容读法。**为什么 mutation 不写进 init SQL**：那里没有条件判断，放进去等于每次 `make ch-schema` 都新起一条 mutation 记录 |
 | M4-03 risk_rule 行式真源与编译快照 | 计划内 | ✅ 完成（2026-10-20） | `xsl_base.risk_rule` + seed（四类各一行，默认开 `rate_over`/`ua_headless`）+ `RiskRuleService`（整批校验、非法 400 且库里一行不动、内容真变了才广播）+ `GET/PUT /api/v1/risk/rules`（全局字典，不带 X-Tenant-Id，也不对看板开放）+ jump 侧 `RiskRuleSource`（直读 MySQL、30s TTL、last-known-good、`xsl:risk:evict` 订阅）。**通道选的是新开一条**：复用 `xsl:route:evict` 等于让两类消息靠保留字区分，而「短码不可能长成保留字」是实现约束不是契约——多一个订阅者的代价只是同一个 Redis 上多一个 topic |
 | M4-04 jump 侧评分执行 | 计划内 | ✅ 完成（2026-10-20） | `RiskScorer`（纯函数）+ `RiskService`（按 reason 计数）+ `JumpChain` 接线：评分在跳转决策全部完成之后才做，本期不改任何响应。含「全关时行为等价于今天」这条回归基线（`RiskScorerTest` 里以「只给一条规则时另一位不该出现」的形式钉住）|
-| M4-05 UA 特征热更新 + feature_version | 计划内 | ⏳ 未开始 | |
+| M4-05 UA 特征热更新 + `feature_version` | 计划内 | ✅ 完成（2026-10-20） | `xsl_base.ua_feature`（`dim/seq/feature_key/tokens`，**没有 enabled 列**：一条特征关掉之后那个类别就不存在，与删掉它是同一件事，留两副面孔只会让人以为能"临时停用而保住类别"）+ `UaFeatureService`/`GET/PUT /api/v1/ua/features`（整批校验，key 越出词汇表就 400）+ jump 侧 `UaFeatureSource`（yml 那份退成**启动初值与兜底**：读库失败沿用上一份，绝不出现"字典一抖、全都判 unknown"）+ **复用 `xsl:risk:evict`**，载荷仍是常量 `reload`。通道语义由这一格定下来：它是"判定依据变了，去重读字典"，两张表都发在上面、不加判别位——代价是改特征也会让规则快照重读一次（实测确实各加了一次）|
 | M4-06 已知形态流量样本生成器 | 计划内 | ⏳ 未开始 | |
 | M4-07 看板与回传按新口径出数 | 计划内 | ⏳ 未开始 | |
 | M4-08 验收脚本 accept-m4-08.sh | 计划内 | ⏳ 未开始 | |
@@ -44,6 +44,7 @@
 | `uniqExact(event_id)` 能否当备份读回的不变量 | 我曾考虑它比 `count()` 更抗合并 | **不能**：48M 行上 `Code 241 Memory limit (total) exceeded: would use 1.81 GiB, maximum: 1.80 GiB`（容器 `mem_limit=2g`），两次独立尝试同样失败 ⇒ 校验要么按分区/天切片后再聚合，要么继续用计数区间 | 同上；M3-09 那次同样失败过一次（当时未记录） |
 | 新两列的端到端可用性（事件 → Kafka → 批量消费 → CH 列） | 列加了但写不进去，等于 M4-07 换口径后所有点击都成「没被拦、依据不明」 | ✅ `ClickPipelineLiveTest` 加断言并全绿：`sum(risk_flags)=2`（两行各 1）、`uniqExact(feature_version)=1` 且值原样为 `ua-deadbeef`；jump 侧 `Direct302ResolverTest` 12 测全绿并新增一条断言「被频控拦下的那条事件 JSON 里有 `"feature_version":"ua-`」；`UaFeatureTableTest` 4 测全绿，含新加的一条：**同一张表两次构造指纹相同、加一个 token 必须换指纹**（否则 M4-05 的热更新在数据上仍不可见） | `make verify`（全仓 174 测的复跑在 M4-09 契约回归那一格做）本轮只跑了受影响的四个测试类：**25 测 / 0 失败 / 0 错误**——`UaFeatureTableTest` 4、`Direct302ResolverTest` 12、`ClickPipelineLiveTest` 1、`StatsServiceLiveTest` 8 |
 | 部署后的端到端判定（三种已知 UA 各一击，走 nginx :80 真链路） | 表上有列不等于链路通 | 微信 UA → `risk_flags=0`、`risk_score=0`；`HeadlessChrome/120` → `flags=2`、`score=20`、`is_bot=0`（阈值 40）；空 UA → `flags=0`（`referer_absent` 默认关，所以缺 Referer 不再单独把一击判成 bot）。三行 `feature_version` 同为 `ua-7671cf17+rs-5a25ba5a` | `xsl.click_event FINAL` 按 `campaign_id='m4-e2e-<ts>'` 读回三行；全量原始输出存档 [`bench/reports/2026-10-20-1232-m4-034-risk-e2e.md`](../../bench/reports/2026-10-20-1232-m4-034-risk-e2e.md)（夹具短码已随取证清掉，存档里留着每一击的原文）。该存档还量到两件只有跑出来才知道的事：**关掉 `ua_headless` 后下一击 0s 就变 `flags=0`（不等 30s TTL）**，以及**把规则改回去之后 jump 侧快照版本精确回到同一个 `5a25ba5a`**——它是内容哈希而非写入时刻，所以"备注改一个字"不会让两台 jump 重编译 |
+| UA 特征热更新的部署态判定（M4-05） | "改了没生效"和"生效了但没留痕"都不会报错，只能真跑 | 同一个带 `xsl-e2e-flag` 的 UA：改表前 `device_type=unknown`、`os=android`，`PUT /api/v1/ua/features` 把这段 token 归进 alipay 之后**下一击就是 `device_type=alipay`**（`os` 不动、三击全 302，没有重打镜像也没有重启）；`feature_version` 依次 `ua-7671cf17` → `ua-5dc0ae85` → 复原后**精确回到 `ua-7671cf17`**，三击 `uniqExact(feature_version)=2`；负向一行 `key=instagram` → `SL-4002`/400 且 `GET` 回来仍是 8 行 | [`bench/reports/2026-10-20-1252-m4-05-ua-hot-reload.md`](../../bench/reports/2026-10-20-1252-m4-05-ua-hot-reload.md)（含每一击原文）。附带量到两件写进 §4 的事：**Redis 在容器重建那一刻解析不到会让 jump 整个起不来**（8.3 那句"Redis 挂时跳转不能停"只覆盖运行期），以及 yml 与库两份表编译出**同一个指纹 `7671cf17`**——种子逐条对得上，"读库成功"没有让判定变严或变松 |
 | 历史行 bit0 回填的代价与幂等 | 「回填会不会变成每次都要重跑的慢操作」 | 待回填 **1 行**（本机 48M 行里只有这一行 `risk_score>=25`——历史点击大多被各验收脚本按码清掉了），mutation **2s** 完成并复核 `剩余待回填=0`；**复跑时待发 0 行、语句根本不发**（这就是幂等的形态） | `scripts/risk-backfill.sh` 两次输出（含 `RESULT risk-backfill pending=1 before=0 after=1 seconds=2`） |
 
 ## 4. 与设计的偏差及回写
@@ -54,6 +55,9 @@
 | 断言里我一开始写的是 `2\|["ua-deadbeef"]`，实际读回 `2\|['ua-deadbeef']` | `clickhouse-client` 原生协议把数组元素渲染成单引号，HTTP + `JSONEachRow` 才是双引号——**拿数组字符串当期望值，测的其实是客户端格式** | 改成三个标量拼一条串（`sum(risk_flags)`、`uniqExact(feature_version)`、`any(feature_version)` 用 concat 连起来），期望值 `2\|1\|ua-deadbeef`，值与格式都唯一。这类"断言碰巧依赖渲染方式"的坑与 ITER-M3 §4 那条 UInt64 输出成字符串是同族 |
 | `make db-init` 灌进库的中文是双重编码（`xsl_base.tenant.name` 和 M4-03 新加的 `risk_rule.remark` 都中招，JDBC 读回来是乱码） | 容器里的 mysql 客户端在非交互（C locale）下默认按 latin1 读进来的 SQL 文件，于是每个 UTF-8 字节被当成一个字符再存一遍；**同一个客户端读回来「看着是对的」**，只有换一条正确解码的通路（JDBC，或显式带字符集的客户端）才露出来。这不是 M4 引入的——seed 从 M1 起就这么灌，只是以前库里的中文从没被 Java 侧读过 | `Makefile` 的 `MYSQL_EXEC` 与 `scripts/lib-devenv.sh` 各补 `--default-character-set=utf8mb4`（Makefile 里注明这条不是装饰），重新 `make db-init` 后实测库中字节为 `E6A8A1E68B9F`（正确 UTF-8）、JDBC 读回正常。没有对应的 DESIGN 小节要改（属构建脚本口径），但记一条约束：**凡走 `docker compose exec mysql` 灌 SQL 必须显式带字符集**，否则等于悄悄写坏字典表 |
 | admin 镜像起来就 crash-loop：`No default constructor found` | `RiskRuleService` 写了两个构造器（一条给 Spring 注入、一条给测试手搓依赖），而 `@Component` 上有多个构造器时 Spring 不猜——必须有一条标 `@Autowired`。**`make verify` 全绿抓不到它**，因为单测直接 new 的是测试那条，压根不经过容器 | 给注入用的构造器标 `@Autowired`。真正捞到它的是 `make up` 末尾的 `--wait` 健康检查，所以"部署态活体跑一遍"留在验收流程里不是仪式；这条与上面那条环境类虚惊互为反例——那次是环境没问题、报告有问题，这次是测试全绿、产品代码坏了 |
+| 计划里 M4-05 那格的原话是「词汇表约束不破（**改错照样启动失败**）」，实现里改错**不会**让启动失败 | 那句话依赖一个没说出口的前提：特征是随进程启动读进来的，所以"启动"这个时机覆盖了全部配置。特征迁进 `xsl_base.ua_feature` 之后一天里可以改十次、一次都不重启，启动校验就只管得到 yml 那一份了。约束本身要保住（一条 `feature_key=instgrma` 的症状是"这一类流量全变 unknown"，接口上全是绿的），能换的是它的受力点 | 拆成两道：写侧 `UaFeatureService` 整批校验，key 越出词汇表就 400 且库里一行不动（报错里带出可用值）；读侧 `UaFeatureSource` 对认不出的 key **跳过并计数**（库里可能躺着一条比当前枚举更老的数据，跳转不能因为字典脏了就崩）。**yml 那份的启动校验原样保留**——它现在是初值与兜底，仍然"配错就起不来"。已回写 DEVELOPMENT_PLAN 二-D M4-05 行与 DESIGN 6.2 |
+| `make up` 第一次失败：`xsl-jump-1-1` unhealthy，`Failed to start bean 'routeEvictContainer'` → `Unable to connect to redis/<unresolved>:6379` | 失效订阅是作为 Spring bean 启动的，bean 启动失败会否决整个应用上下文；容器重建那一刻 Docker DNS 短暂解析不到 `redis` 这个主机名，jump 就整个起不来（重跑一次 `make up` 即两台 healthy）。8.3 那行"Redis 挂时跳转不能停"讲的是**运行期**（M3-09 的 R 段量的就是运行期，零 5xx 是真的），启动那一刻从来没被任何一格覆盖过 | **本格没顺手改**：要让启动也扛住，要么给 listener 容器设容错启动、要么把 Redis 连接失败降级成"订阅晚点再挂"，两种改法都得把 8.3 整张表重跑才算有证据。已在 8.3 那三条事实后面补第四条把时点讲清楚（**这句只覆盖运行期**），并把它挂到 §6 待办带解除条件：**M4-08 之后若要动启动韧性，就与 8.3 整表重跑一起做** |
+| 8.5 承诺"这里写下的每一个指标名都要被验收脚本读到过一次"，但 `xsl_jump_ua_feature_unusable_total` 在部署态**读不到** | 它的触发条件是"库里有认不出的 key"，而这一格的写侧校验正好把这种行挡在外面——M4-05 之后部署态不可能出现它。同一条约束在两处：校验越强，那条"静默跳过必须可数"的指标越没有出口 | 记成 M4-08 的实现约束而不是改设计：验收脚本要用 **raw SQL 注入一行**越界 key（绕开校验器，模拟库里已有的老数据或手工改库），读到该指标 +1，再删掉那行；这与 `RiskRuleSourceLiveTest.unknownRuleTypeIsSkippedAndCounted` 是同一条断言的部署态版本。**已写进 §6**，M4-08 依此实现 |
 | 表里**没有 `flag_bit` 列**（计划里 M4-03 那格写的是 `type / value / score / flag_bit / enabled / priority`），随之两条校验也换了名字：「位重复」→「同批内类型重复」，「分数溢出 UInt8」→「分数越出 0–100」 | 位是 `RiskRuleType` 枚举自带的常量（1/2/4/8），把它抄进表就等于允许"同一个事实占两个位"这种状态存在——库里能写出 `bit=3` 的两行，而 `risk_flags` 只有 4 位，读侧的 `bitAnd` 会安静地算错。让代码持有位、表持有事实，两边不可能不一致；分数上限也从"塞得进 UInt8"（255）收到口径里的 100 | 改计划那一格的字段清单并注明此决定；`04-risk-rule.sql` 的列序与 `RiskRuleService` 的报错文案按现实写。**已回写 DEVELOPMENT_PLAN 二-D M4-03 行** |
 | 验收口径「改规则后**两个 jump 实例在 3s 内用同一份快照**」实测不成立 | 快照是**读时刷新**的：广播只做一件事（把下次读取时间提前），真正的 MySQL 往返发生在下一击的请求线程里。所以一台**没接到请求**的实例会一直握着旧快照——日志停在上一版，指标也不加。这是 M3-02 订阅端「不在订阅线程里做 IO」那条决定在评分层的自然结果，不是新 bug | 口径改成现实的那句：**两台各自的下一击就用到新快照**（实测：关规则后 0s 内那一击已变、恢复后版本精确复原）。对本期够用，因为判定只在请求里发生；若以后要做「当前生效规则版本」的界面，需要的是每台**主动**上报快照版本，而不是把 IO 塞进订阅线程。**已回写 DEVELOPMENT_PLAN 二-D M4-03 行**，取舍细节见 [`bench/reports/2026-10-20-1232-m4-034-risk-e2e.md`](../../bench/reports/2026-10-20-1232-m4-034-risk-e2e.md) |
 
@@ -68,3 +72,17 @@
 ## 6. 下期待办与风险
 
 （随进度补；顺延项一律写「未跑 + 解除条件」。）
+
+- **jump 启动时对 Redis 是硬依赖**（M4-05 撞上，见 §4）。**未跑**：没有一格的验收断言覆盖"字典中间件在启动那一刻不可达"。
+  **解除条件**：M4-08 收口之后，若要把启动韧性也算进 8.3，就得同时改 listener 容器的装配（容错启动或延后订阅）
+  **并把 `scripts/drill-8-3.sh` 整张表重跑**——只改装配不重跑，等于把"Redis 挂时跳转不能停"这句话的覆盖范围
+  悄悄扩大到一格从没量过的时点。本期不动它：`make up` 重跑一次就好，且崩溃自愈（J-b 那一行）与它无关。
+- **`xsl_jump_ua_feature_unusable_total` 与 `xsl_jump_risk_rule_unusable_total` 在部署态没有出口**（M4-05，见 §4）。
+  **未跑**：8.5 那条"每个指标名都要被验收脚本读到过一次"目前没有脚本读到它们——写侧校验越强，库里有脏行的可能性越低。
+  **解除条件**：`accept-m4-08.sh` 用 raw SQL 各注入一行越界的 `rule_type` / `feature_key`（绕开校验器，模拟手工改库或历史数据），
+  断言指标 +1、判定不受影响、然后把那行删掉。单测里已有同一条断言的进程内版本（`unknownRuleTypeIsSkippedAndCounted`
+  与 `UaFeatureSourceLiveTest.unknownKeyIsSkippedAndCounted`），这一步要的是部署态版本。
+- **特征表与规则表的 seed 都是"只插不改"**（`ON DUPLICATE KEY UPDATE` 写成空操作）。带来的后果：
+  改了 `04-risk-rule.sql` / `05-ua-feature.sql` 里的默认值，**重放 `make db-init` 不会把库里的行刷成新默认值**。
+  这一条是有意的（运维改动不能被重启刷掉），但它意味着"默认值就是种子里那几条"这句话要靠读者自己去库里核对。
+  若以后需要"复位到出厂形态"，应该新开一条 `make risk-reset` 之类的显式命令，而不是把 seed 改成覆盖式。

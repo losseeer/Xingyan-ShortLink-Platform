@@ -72,6 +72,10 @@ xsl:
       refresh-seconds: ${XSL_RISK_REFRESH_SECONDS:30}
       is-bot-threshold: ${XSL_RISK_IS_BOT_THRESHOLD:40}
     ua:
+      # M4-05：下面这份表是**启动初值与兜底**，运行期真源是 xsl_base.ua_feature（每 refresh-seconds 刷一次，
+      # 并收 xsl:risk:evict 广播）。读不到库就沿用上一份——特征这边不能退回"空表"，
+      # 那等于所有流量都判成 unknown、动态路由静默全走 default（理由见 DESIGN 6.2 M4-05 那条）。
+      refresh-seconds: ${XSL_UA_REFRESH_SECONDS:30}
       containers:
         - key: wechat
           tokens: [micromessenger]

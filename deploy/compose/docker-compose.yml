@@ -17,10 +17,20 @@ x-app-env: &app-env
   XSL_CH_USER: xsl_app
   XSL_CH_PASSWORD: ${XSL_CH_PASSWORD:?缺少 XSL_CH_PASSWORD，请见 deploy/compose/.env.example}
 
+# 重启策略（M5-03，评审 F15）：七个应用容器一直是 `restart: always`，而这五个有状态容器此前**一条策略都没有**——
+# 于是宿主机或 Docker 守护进程重启之后，应用回来了、数据库没回来，应用对着死库空转，
+# 只有再跑一次 `make up` 才"顺手修好"（DESIGN 8.3 那句"compose restart: always + healthcheck"的自愈能力，其实一直没覆盖状态面）。
+# 为什么这里选 `unless-stopped` 而不是 `always`：两者对"进程自己死了"（崩溃、被 OOM 杀）都会自愈，
+# 差别只在**人为停止**——`docker stop xsl-mysql-1` 之后再重启守护进程，always 会把它强行拉回来，
+# unless-stopped 尊重"我是有意停它的"（演练、备份、轮换口令期间把它停着，不该被后台唤醒）。
+# 另一条实测事实别混进来：这两种策略都**不覆盖运行中的 `docker stop`/`docker kill`**（Docker 把人为停止当成意图，
+# 不参与重启），只有容器内 PID 1 自己死掉才会自愈——见 ITER-M3 §4 与 scripts/accept-m5-03.sh 的 S4。
+
 services:
 
   mysql:
     image: mysql:8.4
+    restart: unless-stopped
     # 宿主机 Homebrew mysqld 占用 127.0.0.1:3306（IPv4 回环优先于 Docker 的 *:3306），
     # 故宿主侧走 3307；容器网络内其他服务仍用 mysql:3306。
     ports: ["3307:3306"]
@@ -39,6 +49,7 @@ services:
 
   redis:
     image: redis:7.4-alpine
+    restart: unless-stopped
     # 本机 Homebrew redis-server 占用 127.0.0.1:6379（与 mysqld 抢 3306 同类），
     # 宿主侧直连走 6380；容器网络内其他服务仍用 redis:6379。
     ports: ["6380:6379"]
@@ -53,6 +64,7 @@ services:
 
   kafka:
     image: apache/kafka:3.8.1
+    restart: unless-stopped
     ports: ["9094:9094"]
     mem_limit: 1g
     environment:
@@ -99,6 +111,7 @@ services:
 
   clickhouse:
     image: clickhouse/clickhouse-server:24.8-alpine
+    restart: unless-stopped
     ports: ["8123:8123", "9000:9000"]
     mem_limit: 2g
     ulimits:
@@ -270,6 +283,7 @@ services:
 
   nginx:
     image: nginx:1.27-alpine
+    restart: unless-stopped
     # 8081 = 主办方看板的静态站 + 同源反代（M3-06，conf.d/40-console.conf）。
     # 不并到 80：80 上 xy*.test 的 / 已经是数据面的裸短码入口，看板抢不到那个前缀。
     ports: ["80:80", "443:443", "8081:8081"]
@@ -301,6 +315,7 @@ services:
   # ---- 可选：--profile observability（DESIGN 8.5，单机告警用 cron 查 PromQL 等价实现）----
   prometheus:
     image: prom/prometheus:v2.54.1
+    restart: unless-stopped
     profiles: ["observability"]
     ports: ["9090:9090"]
     volumes:
@@ -308,6 +323,7 @@ services:
 
   grafana:
     image: grafana/grafana:11.2.0
+    restart: unless-stopped
     profiles: ["observability"]
     ports: ["3000:3000"]
     environment:

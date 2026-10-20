@@ -223,5 +223,9 @@ D 段与轮次赛跑，把"还没来得及推"当成"缺口"）：`accept-m3-03`
 实测（`scripts/drill-8-3.sh` 的 M 段，净增 4 条断言、M 段 12/12、全表 **40/40**）：停机期间冷码 **404／1.02s**（此前 504）、热码 195/195 仍 302、`sl:r:nx:` 保持为空、error 计数 4→5、MySQL 回 healthy 11s 后新建与冷码第一次就成功。
 没消解的那一半也照实写着：**冻结形态**（`docker pause`，TCP 还连着但不回包）连打 6 次仍量到 `10.0s、10.0s、1.02s、1.05s、1.04s、1.03s`——
 前两次那 10s 的尾巴归因到"字典刷新在 `synchronized` 里读库"（就是 M5-06），复跑要验的就是这条归因成不成立。
-剩下四格（有状态容器补 restart、端口收窄 + Redis 认证、outbox 死信复活、字典刷新不持锁做 IO）见
+**M5-03 已收口**：五个有状态容器此前**一条重启策略都没有**（七个应用容器一直是 `always`）——宿主机或 Docker 守护进程重启之后，应用回来了、数据库没回来，而"修好它"这件事一直由下一次 `make up` 顺手做掉，所以从没被当成缺陷。
+现在 mysql/redis/kafka/clickhouse/nginx 与 observability 两个统一 `unless-stopped` 而不是 `always`：两者对"进程自己结束"都会自愈，差别只在人为停过之后守护进程重启时 `always` 会把它强行唤醒——演练、备份、轮换口令期间"它就是该停着"。
+这一格顺手更正了**一条被写进 DESIGN 的假实测**：8.3 那行一直记着"容器内 PID 1 被 `kill -9` 之后 19s 自动回 healthy"，而 **SIGKILL 打不进容器内的 PID 1**（namespaced init 只收它自己装了 handler 的信号，命令返回 0 却什么都没发生），当时的断言是"最终回到 healthy"——一个没死过的容器当然满足它。注入手法改成 SIGTERM 让 PID 1 自己退出，并把 **`RestartCount` 必须增加**写成断言（那才是"是 Docker 拉的、不是人 start 的"）；改完之后 19s 这个数恰好没变，但这次是真的。
+实测（`scripts/accept-m5-03.sh` **16/16**、`drill-8-3.sh` 的 J 段 **7/7**）：MySQL 自愈 `RestartCount 1→2`／5s 回来／11s healthy、自愈前后 11 张表行数逐张相等、建链第 1 次就成（`make up` 不再是隐式修复手段）、nginx 1s 回来且入口没留 502，外加一条负向断言：`docker stop` 掉的 Redis 25s 内**确实没**自己回来。真·SIGSEGV/OOM 那条路径仍未验证（本机无法安全注入），解除条件写在 ITER-M5 §6。
+剩下三格（端口收窄 + Redis 认证、outbox 死信复活、字典刷新不持锁做 IO）见
 `docs/DEVELOPMENT_PLAN.md` 二-E 与 `docs/iterations/ITER-M5.md`。

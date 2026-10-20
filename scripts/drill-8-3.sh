@@ -137,16 +137,25 @@ note "J-a 人为 kill 后 20s：$JA_SELF —— 这一格是运维事实，不�
 [[ "$JA_STATE" == "running" ]] || docker start xsl-jump-1-1 >/dev/null 2>&1
 UPA=$(start_and_wait xsl-jump-1-1 90); note "J-a 手工 docker start → healthy：${UPA}s"
 sleep 2
-# J-b：容器内 PID 1（JVM）被 kill -9 ⇒ 等价一次进程崩溃，这才该由 restart: always 兜住
+# J-b：让容器内 PID 1（JVM）**自己退出** ⇒ 这才是 restart: always 该兜的那一格
 traffic 22 "$CJ" /tmp/d83-J.log & TP=$!
 sleep 3
-T0=$(date +%s); docker exec xsl-jump-1-1 kill -9 1 >/dev/null 2>&1; note "J-b kill -9 容器内 PID 1 @ $(date +%T)（打流继续）"
+RC0=$(docker inspect -f '{{.RestartCount}}' xsl-jump-1-1 2>/dev/null)
+# M5-03 的纠错：这里原来写的是 `kill -9 1`，而 **SIGKILL 打不进容器内的 PID 1**（namespaced init 只收
+# 它自己装了 handler 的信号）——那 19s 量的其实是一个根本没死的容器。改用 SIGTERM（JVM 装了 shutdown hook，
+# 收到就正常退出 ⇒ 等价"进程自己结束"，而且没有 API 停止请求），并拿 RestartCount 增加来证明是 Docker 拉的。
+T0=$(date +%s); docker exec xsl-jump-1-1 kill -TERM 1 >/dev/null 2>&1; note "J-b SIGTERM 容器内 PID 1 @ $(date +%T)（打流继续，基线 RestartCount=$RC0）"
 wait $TP
 J_TOT=$(wc -l < /tmp/d83-J.log | tr -d ' '); JT=$(tally /tmp/d83-J.log 302); J5=$(tally /tmp/d83-J.log 5)
 check "J1 进程崩溃期间零 5xx（nginx 同请求改投另一实例）" "0" "$J5"
 truthy "J2 被摘掉一半实例时跳转不跌零" "$( [[ "$JT" -gt $((J_TOT / 2)) ]] && echo 1 || echo 0 )" "302=$JT/$J_TOT，分布 $(dist /tmp/d83-J.log)"
 RH=""
 for _ in $(seq 45); do [[ "$(health xsl-jump-1-1)" == "healthy" ]] && { RH=$(( $(date +%s) - T0 )); break; }; sleep 2; done
+RC1=$(docker inspect -f '{{.RestartCount}}' xsl-jump-1-1 2>/dev/null)
+# 这条断言是**前面那条的前提**：没有它，"进程被杀而容器压根没死"也能把 J3 读成通过（M3-09 当时就是这样，
+# 见 M5-03：SIGKILL 打不进 namespaced init，那 19s 量的是一台没死过的机器）。RestartCount 增加才是"自己拉的"证据。
+truthy "J5 崩溃确实发生了（RestartCount ${RC0:-?}→${RC1:-?}，期间没有任何人发 docker start）" \
+        "$( [[ ${RC1:-0} -gt ${RC0:-0} ]] && echo 1 || echo 0 )" "容器内 PID 1 自己退出，Docker 把它拉回来了"
 check "J3 restart:always 把崩溃的实例自己拉回来（全程没有人帮它 start）" "healthy" "$(health xsl-jump-1-1)"
 PEERS=0; RELOAD="不需要"
 for _ in $(seq 6); do
@@ -161,9 +170,9 @@ note "J-b 崩溃 → healthy：${RH:-超过 90}s；回轮询是否需要 reload�
 want "J-a 人为 kill 20s 后" "$JA_SELF"
 want "J-a 手工 start→healthy" "${UPA}s"
 want "J-b 窗口请求/302/5xx" "$J_TOT/$JT/$J5"
-want "J-b 崩溃→healthy" "${RH:->90}s"
+want "J-b 崩溃→healthy" "${RH:->90}s（RestartCount ${RC0:-?}→${RC1:-?}）"
 want "J-b 回轮询要 reload 吗" "$RELOAD"
-row "J 应用容器崩溃 | J-a \`docker kill\`、J-b 容器内 PID 1 被 kill -9（窗口 $J_TOT 击） | 5xx=${J5}、302=${JT}、恢复后轮询 ${PEERS} 实例 | J-b ${RH:->90}s、J-a 要手工 start（${UPA}s 回 healthy） | 单实例消失时客户端只看到 302；**restart:always 只兜进程崩溃，不兜人为 kill**"
+row "J 应用容器崩溃 | J-a \`docker kill\`、J-b 容器内 PID 1 被 SIGTERM 自己退出（窗口 $J_TOT 击） | 5xx=${J5}、302=${JT}、恢复后轮询 ${PEERS} 实例 | J-b ${RH:->90}s（RestartCount ${RC0:-?}→${RC1:-?}）、J-a 要手工 start（${UPA}s 回 healthy） | 单实例消失时客户端只看到 302；**restart:always 只兜"进程自己结束"，不兜人为 stop/kill**"
 note "这一段故意不断言事件数：请求可能在实例死掉的瞬间已发出事件却没回响应，改投会再产生一条——那是双计数，不是丢数"
 fi
 

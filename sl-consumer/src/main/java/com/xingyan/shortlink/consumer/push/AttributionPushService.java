@@ -39,6 +39,8 @@ import java.util.UUID;
  * 纯窗口 id 会把"更全的那一版"当重复丢掉。
  * ③ <b>不重试、不水位</b>：失败就等下一轮。回看窗口内同批内容算出同一个 id，接收端幂等吸收；
  * 因此这里没有任何需要持久化的游标，代价是"迟到超过回看窗口的点击不进回传"（边界写在 6.3）。
+ * ④ <b>回看窗口必须撑住轮距</b>（{@link #effectiveLookback}）：不接缝的话丢的不是"迟到的点击"而是
+ * "整段没人推的分钟"，这是两件不同性质的事，M5-01 就是为它写的。
  */
 @Component
 public class AttributionPushService {
@@ -66,7 +68,8 @@ public class AttributionPushService {
                                   ObjectMapper mapper,
                                   MeterRegistry registry,
                                   @Value("${xsl.push.enabled:true}") boolean enabled,
-                                  @Value("${xsl.push.lookback-minutes:3}") int lookbackMinutes,
+                                  @Value("${xsl.push.interval-ms:300000}") int intervalMs,
+                                  @Value("${xsl.push.lookback-minutes:6}") int lookbackMinutes,
                                   @Value("${xsl.push.endpoint:}") String endpoint,
                                   @Value("${xsl.push.api-key:}") String apiKey,
                                   @Value("${xsl.push.tenant-id:1001}") long tenantId,
@@ -75,11 +78,29 @@ public class AttributionPushService {
         this.mapper = mapper;
         this.registry = registry;
         this.enabled = enabled;
-        this.lookbackMinutes = Math.max(1, Math.min(lookbackMinutes, 60));
+        this.lookbackMinutes = effectiveLookback(intervalMs, lookbackMinutes);
+        if (this.lookbackMinutes != Math.max(1, Math.min(lookbackMinutes, 60))) {
+            log.warn("[push] 回看下限生效：配置 xsl.push.lookback-minutes={} 撑不住 interval={}ms，按 {} 分钟回看。"
+                            + "窗口是 [截断now-回看, 截断now) 而轮次每 {} 分钟跑一次，回看短于间隔就每轮之间有分钟"
+                            + "永远不进任何窗口——那种缺口在日志和对账里都长得像「没人点的分钟」（DESIGN 6.3-3，M5-01）",
+                    lookbackMinutes, intervalMs, this.lookbackMinutes, Math.round(intervalMs / 60000.0));
+        }
         this.endpoint = endpoint == null ? "" : endpoint.trim();
         this.apiKey = apiKey == null ? "" : apiKey.trim();
         this.tenantAllowList = tenantId;
         this.timeout = Duration.ofMillis(Math.max(timeoutMs, 500));
+    }
+
+    /**
+     * 回看窗口的下限：至少「间隔分钟 + 1」，让相邻两轮的首尾相接（M5-01，外部评审 F1）。
+     *
+     * <p>{@code +1} 那一分钟不是凑数：{@code fixedDelay} 是"上一轮<b>跑完</b>再等 interval"，
+     * 所以真实轮距是 interval + 取数耗时；少这一分钟，慢的那一轮就把边界上的分钟漏掉。
+     * 上限仍沿用 60：interval ≥ 59 分钟时这个下限压不进回看窗口，那是配置本身该改（不改代码兜）。
+     */
+    static int effectiveLookback(int intervalMs, int configured) {
+        int intervalMinutes = Math.max(1, (int) Math.ceil(Math.max(intervalMs, 1) / 60000.0));
+        return Math.max(1, Math.min(Math.max(configured, intervalMinutes + 1), 60));
     }
 
     /** 定时与手动触发（{@code POST /internal/attribution/push}）共用这一份逻辑。 */

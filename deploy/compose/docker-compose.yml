@@ -234,7 +234,9 @@ services:
       # "改一个环境变量就关掉定时投递"就只存在于宿主机上（M2-33 那个假开关的同一课）。
       XSL_PUSH_ENABLED: ${XSL_PUSH_ENABLED:-true}
       XSL_PUSH_INTERVAL: ${XSL_PUSH_INTERVAL:-300000}
-      XSL_PUSH_LOOKBACK: ${XSL_PUSH_LOOKBACK:-3}
+      # 6 = 间隔 5 分钟 + 1（接缝下限，M5-01）。这里必须与 yml 同步改：compose 的值是注入的，
+      # 只改 yml 默认值的话活体容器仍然看到 3，缺陷照旧——同一课记在 M2-33。
+      XSL_PUSH_LOOKBACK: ${XSL_PUSH_LOOKBACK:-6}
     ports: ["8040:8040"]
     # 依赖 kafka-init「成功退出」而不只是 kafka「健康」：topic 不存在时 spring-kafka 容器
     # 启动即抛 ConfigException 并 crash-loop（Docker 重启后必现，本机实测 consumer Restarting）。

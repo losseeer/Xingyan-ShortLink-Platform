@@ -106,6 +106,13 @@ PYWAIT
   [[ "$remain" -gt 0 ]] && sleep "$remain"
   echo "$remain"
 }
+minute_shift() { # <YYYY-mm-dd HH:MM:SS> <±分钟> → 同格式的点击侧墙上时钟串（不做时区换算，约定见 03-mock-schema.sql）
+  python3 - "$1" "$2" <<'PYSHIFT'
+import sys, datetime
+m = datetime.datetime.strptime(sys.argv[1], "%Y-%m-%d %H:%M:%S") + datetime.timedelta(minutes=int(sys.argv[2]))
+print(m.strftime("%Y-%m-%d %H:%M:%S"))
+PYSHIFT
+}
 mock_row() { MY "SELECT pv, uv, valid_pv, bot_pv, batch_id FROM xsl_mock.attribution_stat WHERE campaign_id='$CP' AND channel_id='$CH' AND minute='$1';" | head -1; }
 mock_field() { mock_row "$1" | awk "{print \$$2}"; }
 ledger_times() { MY "SELECT times_received FROM xsl_mock.attribution_batch WHERE batch_id='$1';" | head -1; }
@@ -119,7 +126,7 @@ set_push() { # set_push <enabled> <lookback>：改环境变量重启 consumer（
 cleanup() {
   set +u   # 收尾要跑完：中途一个未定义变量就 exit，等于前面所有断言的证据都留在校库里
   # 被中断也必须把定时开关复位，否则下一轮的"关闭定时"根本不是它以为的那样（ITER-M3 §4 那条教训）
-  XSL_PUSH_ENABLED=true XSL_PUSH_LOOKBACK=3 $COMPOSE up -d consumer >/dev/null 2>&1
+  XSL_PUSH_ENABLED=true XSL_PUSH_LOOKBACK=6 $COMPOSE up -d consumer >/dev/null 2>&1   # 6 = 接缝下限（M5-01），别把 3 留在复位里
   if [[ -s "$CODE_FILE" ]]; then
     local codes in
     codes=$(cat "$CODE_FILE"); in=$(printf "'%s'," $codes); in="(${in%,})"
@@ -284,14 +291,22 @@ note "旧批次留在台账里（那是那一刻的真实值），桶上只保�
 
 # ---------------- F. 取数代价 ----------------
 echo "-- F 每轮扫明细到底多贵（ITER-M3 §3 的数字从这里读）"
-FROM_TS=$(CHQ "SELECT formatDateTime(toStartOfMinute(now()) - INTERVAL 10 MINUTE, '%Y-%m-%d %H:%i:%s')")
-TO_TS=$(CHQ "SELECT formatDateTime(toStartOfMinute(now()), '%Y-%m-%d %H:%i:%s')")
+# 窗口两端由**本轮自己种下的那一分钟**推出，不用 CH 的 now()。两个理由都是"M5 的接缝"这一族：
+#   ① 两把时钟：CH 的会话时区是 UTC，而 click_time 存的是点击侧墙上时钟（03-mock-schema.sql 注释写着这条），
+#      拿 now() 定窗等于把窗口挪到 8 小时之前——那里通常什么都没有；
+#   ② A→E 中间要等分钟关闭（最多 65s）再等迟到一击，轮到 F 时"最近十分钟"往往已经不含本轮的数。
+# 两种情况下面那条 read_rows≥1 判的都是"几点跑的脚本"，而不是"链路对不对"（M5-01 复跑时它就是这么红的）。
+OUR_MINUTE=${MINUTE:-$(CHQ "SELECT toStartOfMinute(max(click_time)) FROM xsl.click_event WHERE short_code='$CODE'")}
+FROM_TS=$(minute_shift "$OUR_MINUTE" -5)
+TO_TS=$(minute_shift "$OUR_MINUTE" 5)
 AGG="SELECT tenant_id, campaign_id, channel_id, toStartOfMinute(click_time) AS minute, count() AS pv, uniqExact(ip_hash) AS uv, countIf(is_bot = 0 AND bitAnd(risk_flags, 1) = 0) AS valid_pv, countIf(is_bot = 1) AS bot_pv"
 AGG="$AGG FROM xsl.click_event FINAL WHERE click_time >= '$FROM_TS' AND click_time < '$TO_TS' AND campaign_id != '' GROUP BY tenant_id, campaign_id, channel_id, minute ORDER BY tenant_id, minute, campaign_id, channel_id"
 SUM=$(CH_SUMMARY "$AGG")
 READ_ROWS=$(sum_field "$SUM" read_rows); READ_BYTES=$(sum_field "$SUM" read_bytes); ELAPSED_NS=$(sum_field "$SUM" elapsed_ns)
 TABLE_ROWS=$(CHQ "SELECT count() FROM xsl.click_event")
 MS=$(( ${ELAPSED_NS:-0} / 1000000 ))
+OUR_ROWS=$(CHQ "SELECT count() FROM xsl.click_event FINAL WHERE short_code='$CODE' AND click_time >= '$FROM_TS' AND click_time < '$TO_TS'")
+truthy "F-window-holds-our-clicks" "$( [[ ${OUR_ROWS:-0} -ge 13 ]] && echo 1 || echo 0 )" "本轮 13 击（含 E 的迟到一击）确实落在这个取数窗口里（读到 ${OUR_ROWS:-0} 行，窗口 $FROM_TS → $TO_TS）"
 truthy "F-query-actually-ran" "$( [[ ${READ_ROWS:-0} -ge 1 ]] && echo 1 || echo 0 )" "10 分钟窗口：read_rows=$READ_ROWS、read_bytes=$READ_BYTES、耗时 ${MS}ms（表内 $TABLE_ROWS 行）"
 RESP=$(manual_push)
 QMS=$(jf "$RESP" query_millis)
@@ -300,7 +315,7 @@ note "服务自报本轮取数 ${QMS}ms——这个数字决定「明细 FINAL �
 
 # ---------------- G. 复位与定时 ----------------
 echo "-- G 复位：XSL_PUSH_ENABLED=true 后 @Scheduled 自己会跑"
-BACK=$(set_push true 3)
+BACK=$(set_push true 6)
 check "G-switch-restored" "true" "$BACK"
 waited=0; RAN=0
 while [[ $waited -lt 90 ]]; do

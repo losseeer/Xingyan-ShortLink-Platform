@@ -129,7 +129,7 @@ set_push() { # set_push <enabled> <lookback>：改环境变量重启 consumer（
 
 cleanup() {
   set +u   # 收尾要跑完：中途一个未定义变量就 exit，等于前面所有断言的证据都留在校库里
-  XSL_PUSH_ENABLED=true XSL_PUSH_LOOKBACK=3 $COMPOSE up -d consumer >/dev/null 2>&1
+  XSL_PUSH_ENABLED=true XSL_PUSH_LOOKBACK=6 $COMPOSE up -d consumer >/dev/null 2>&1   # 6 = 接缝下限（M5-01）
   if [[ -s "$CODE_FILE" ]]; then
     local codes in
     codes=$(cat "$CODE_FILE"); in=$(printf "'%s'," $codes); in="(${in%,})"

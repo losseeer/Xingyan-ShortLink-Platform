@@ -286,7 +286,7 @@ note "旧批次留在台账里（那是那一刻的真实值），桶上只保�
 echo "-- F 每轮扫明细到底多贵（ITER-M3 §3 的数字从这里读）"
 FROM_TS=$(CHQ "SELECT formatDateTime(toStartOfMinute(now()) - INTERVAL 10 MINUTE, '%Y-%m-%d %H:%i:%s')")
 TO_TS=$(CHQ "SELECT formatDateTime(toStartOfMinute(now()), '%Y-%m-%d %H:%i:%s')")
-AGG="SELECT tenant_id, campaign_id, channel_id, toStartOfMinute(click_time) AS minute, count() AS pv, uniqExact(ip_hash) AS uv, countIf(is_bot = 0 AND risk_score < 25) AS valid_pv, countIf(is_bot = 1) AS bot_pv"
+AGG="SELECT tenant_id, campaign_id, channel_id, toStartOfMinute(click_time) AS minute, count() AS pv, uniqExact(ip_hash) AS uv, countIf(is_bot = 0 AND bitAnd(risk_flags, 1) = 0) AS valid_pv, countIf(is_bot = 1) AS bot_pv"
 AGG="$AGG FROM xsl.click_event FINAL WHERE click_time >= '$FROM_TS' AND click_time < '$TO_TS' AND campaign_id != '' GROUP BY tenant_id, campaign_id, channel_id, minute ORDER BY tenant_id, minute, campaign_id, channel_id"
 SUM=$(CH_SUMMARY "$AGG")
 READ_ROWS=$(sum_field "$SUM" read_rows); READ_BYTES=$(sum_field "$SUM" read_bytes); ELAPSED_NS=$(sum_field "$SUM" elapsed_ns)

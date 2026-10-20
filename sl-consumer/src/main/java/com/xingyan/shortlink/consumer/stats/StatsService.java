@@ -22,9 +22,10 @@ import java.util.regex.Pattern;
  * wx_pv/douyin_pv/browser_pv），而渠道漏斗必须有第三档。代价是每页要对窗口扫一到三次，
  * **这个代价由验收脚本实测决定要不要换**（24h 与 7d 两个窗口的 read_rows/耗时记进 ITER-M3 §3）。
  *
- * <p>四档之间的关系要说实话：因为 {@code is_bot} 现在恒 0（评分层未交付），
- * {@code pv = valid_pv + blocked_pv} 当前恒成立；评分层交付后这条会破（一条 risk_score≥25 的行
- * 也可能被判成 bot）。所以页面上是**四档各自显示**，不画成"两档相加等于总数"。
+ * <p>四档之间的关系（M4-07 起按位读，见 {@code AGG}）：一条<b>既被频控拦下又被判成 bot</b>的点击
+ * 同时进 {@code blocked_pv} 与 {@code bot_pv}，所以 {@code valid + blocked + bot >= pv} 而不是等于。
+ * 页面上是**四档各自显示**、不画成"两档相加等于总数"，这条关系由 {@code StatsServiceLiveTest} 用
+ * 一行 flags=7 的样本钉住（它让相加比 pv 多 1）。
  *
  * <p>所有外部输入在进 SQL 之前都要过这里的白名单：时间串**解析成 LocalDateTime 再打回固定格式**
  * （不是过滤引号），id 类串按字符集整串校验。这些串最终是拼进 ClickHouse 的 SQL 文本的，
@@ -46,10 +47,20 @@ public class StatsService {
             DateTimeFormatter.ofPattern("yyyy-MM-dd HH:mm"),
             DateTimeFormatter.ofPattern("yyyy-MM-dd'T'HH:mm"));
 
-    /** 四档的聚合式子，口径来自 DESIGN 6.4（门槛 25 = 5.3 第 3 层给"超频"定的贡献分）。 */
+    /**
+     * 四档的聚合式子，口径来自 DESIGN 6.4（M4-07 换成按位读）。
+     *
+     * <p><b>为什么这里一个 25 都没有</b>：M2 那版写的是 `risk_score >= 25`，它之所以一直对，
+     * 靠的是"超频是 risk_score 唯一的非 0 来源"这个隐式前提。评分层上线后 UA 异常的 +20 也进同一个数，
+     * 那条式子就会静默换含义——而且换的是看板与回传对外报的数，接口不会报错。
+     * 现在"被频控拦下"读 bit0（事实位），"疑似刷量"读 is_bot，分数退出判定（口径第 7 条）。
+     *
+     * <p>四档相加**不等于** pv 是有意的：一条既被拦又被判 bot 的行同时落在 blocked 与 bot 里
+     * （valid 已排除它），所以 valid+blocked+bot >= pv。DESIGN 6.4 把这条写成验收断言。
+     */
     private static final String AGG = "count() AS pv, uniqExact(ip_hash) AS uv, "
-            + "countIf(is_bot = 0 AND risk_score < 25) AS valid_pv, "
-            + "countIf(risk_score >= 25) AS blocked_pv, countIf(is_bot = 1) AS bot_pv";
+            + "countIf(is_bot = 0 AND bitAnd(risk_flags, 1) = 0) AS valid_pv, "
+            + "countIf(bitAnd(risk_flags, 1) = 1) AS blocked_pv, countIf(is_bot = 1) AS bot_pv";
 
     private final ClickHouseWriter ch;
     private final int defaultWindowHours;
@@ -204,7 +215,7 @@ public class StatsService {
         // 所以不能让前端拿渠道行自己凑——那一凑就是一个看起来合理、实际偏高的 UV。
         List<Map<String, Object>> containers = new ArrayList<>();
         for (Map<String, Object> r : rows("SELECT device_type, count() AS pv, "
-                + "countIf(risk_score >= 25) AS blocked_pv FROM " + table() + " FINAL WHERE " + where
+                + "countIf(bitAnd(risk_flags, 1) = 1) AS blocked_pv FROM " + table() + " FINAL WHERE " + where
                 + " GROUP BY device_type ORDER BY pv DESC")) {
             Map<String, Object> one = new LinkedHashMap<>();
             one.put("device_type", str(r, "device_type"));

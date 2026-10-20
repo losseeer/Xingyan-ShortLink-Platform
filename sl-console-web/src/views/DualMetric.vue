@@ -29,14 +29,14 @@ watch(() => `${props.key}|${props.campaign || ''}`, load, { immediate: true })
 const buckets = computed(() => series.value.map(s => (s.bucket || '').slice(5, 16).replace('T', ' ')))
 const option = computed(() => ({
   tooltip: { trigger: 'axis' },
-  legend: { data: ['有效点击', '被频控拦下', '疑似刷量（评分层未交付）'] },
+  legend: { data: ['有效点击', '被频控拦下', '疑似刷量'] },
   grid: { left: 56, right: 24, top: 44, bottom: 44 },
   xAxis: { type: 'category', data: buckets.value },
   yAxis: { type: 'value' },
   series: [
     { name: '有效点击', type: 'line', smooth: true, data: series.value.map(s => s.valid_pv) },
     { name: '被频控拦下', type: 'line', data: series.value.map(s => s.blocked_pv) },
-    { name: '疑似刷量（评分层未交付）', type: 'line', data: series.value.map(s => s.bot_pv) }
+    { name: '疑似刷量', type: 'line', data: series.value.map(s => s.bot_pv) }
   ]
 }))
 </script>
@@ -54,9 +54,10 @@ const option = computed(() => ({
       </div>
       <Chart :option="option" testid="dual-chart" />
       <p class="hint">
-        <code>bot_pv</code> 现在是<strong>恒 0</strong>，因为行为评分层（DESIGN 5.3 第 3 层）还没交付——
-        这是能力边界而不是链路故障。当前唯一有效的风险信号是频控那个 25 分，也就是上面的「被拦」这一条。
-        评分层落地后这条式子一个字都不用改，数值自然变准（口径见 6.4）。
+        三条都读<strong>事实位</strong>，不读 <code>risk_score</code>：「被拦」是 <code>risk_flags</code> 的第 0 位（频控真的拦下过这一击），
+        「疑似刷量」是 <code>is_bot</code>（命中规则的分之和过了阈值，阈值与每条规则的分值都在 <code>xsl_base.risk_rule</code> 里，可改可不重启）。
+        <code>risk_score</code> 只用于展示与排序。所以三条相加<strong>可以大于</strong>「点击」——
+        一条既被频控拦下又被判成刷量的点击同时进后两档（口径见 DESIGN 6.4）。
       </p>
       <table data-testid="dual-rows">
         <thead><tr><th>时间桶</th><th class="n">点击</th><th class="n">UV</th><th class="n">有效</th>

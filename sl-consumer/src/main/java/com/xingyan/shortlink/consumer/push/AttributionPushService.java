@@ -217,7 +217,7 @@ public class AttributionPushService {
     private Map<Long, List<AttributionStat>> aggregate(LocalDateTime from, LocalDateTime to) throws Exception {
         String sql = "SELECT tenant_id, campaign_id, channel_id, toStartOfMinute(click_time) AS minute,"
                 + " count() AS pv, uniqExact(ip_hash) AS uv,"
-                + " countIf(is_bot = 0 AND risk_score < 25) AS valid_pv, countIf(is_bot = 1) AS bot_pv"
+                + " countIf(is_bot = 0 AND bitAnd(risk_flags, 1) = 0) AS valid_pv, countIf(is_bot = 1) AS bot_pv"
                 + " FROM " + ch.database() + ".click_event FINAL"
                 + " WHERE click_time >= '" + CH_TS.format(from) + "' AND click_time < '" + CH_TS.format(to) + "'"
                 + " AND campaign_id != ''"

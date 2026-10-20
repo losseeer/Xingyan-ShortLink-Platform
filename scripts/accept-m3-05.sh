@@ -131,9 +131,11 @@ W1=$(landed_wait "$L1" "$N_PASS"); truthy "A-land-l1" "$( [[ "$W1" -lt 80 ]] && 
 W2=$(landed_wait "$L2" "$N_SECOND"); truthy "A-land-l2" "$( [[ "$W2" -lt 80 ]] && echo 1 || echo 0 )" "$L2 的 $N_SECOND 击落库"
 W3=$(landed_wait "$L3" "$N_LIMIT"); truthy "A-land-l3" "$( [[ "$W3" -lt 80 ]] && echo 1 || echo 0 )" "$L3 的 $N_LIMIT 击（含被拦的）也全部落库"
 # 被频控拦下的点击：跳转侧返回 429，但事件仍要进明细（DESIGN 5.3），这一档就是 blocked_pv 的来源
-R429=$(CHQ "SELECT count() FROM xsl.click_event FINAL WHERE short_code='$L3' AND risk_score >= 25")
+# blocked 的判据是**位**不是分（DESIGN 6.4 于 M4-01 重定、M4-07 落到代码）：risk_score 一旦有第二种来源，
+# ">= 25"就不再等于"被频控拦下"。这里读 bit0，与服务的实现各写一遍——两边引用同一条式子就测不出公式错。
+R429=$(CHQ "SELECT count() FROM xsl.click_event FINAL WHERE short_code='$L3' AND bitAnd(risk_flags, 1) = 1")
 check "A-blocked-landed" 3 "$R429"
-RVALID=$(CHQ "SELECT count() FROM xsl.click_event FINAL WHERE short_code='$L3' AND risk_score < 25")
+RVALID=$(CHQ "SELECT count() FROM xsl.click_event FINAL WHERE short_code='$L3' AND bitAnd(risk_flags, 1) = 0")
 check "A-passed-in-limited-link" 5 "$RVALID"
 # 窗口在所有点击都落库之后才定，并往后推一分钟：此后不该再有新行进这个区间，比对才是确定性的
 # 这里的时钟必须是**点击侧墙上时钟**（应用容器 Asia/Shanghai），不是 CH 的 now()——
@@ -159,8 +161,9 @@ CAMPAIGN = os.environ["CAMPAIGN"]
 CHANNELS = os.environ["CHANNELS"].split(",")
 CH_LIMIT = int(os.environ["CH_LIMIT"])           # 30 分钟窗口 + 1 分钟尾巴，够用
 
-AGG = ("count() AS pv, uniqExact(ip_hash) AS uv, countIf(is_bot = 0 AND risk_score < 25) AS valid_pv, "
-       "countIf(risk_score >= 25) AS blocked_pv, countIf(is_bot = 1) AS bot_pv")
+AGG = ("count() AS pv, uniqExact(ip_hash) AS uv, "
+       "countIf(is_bot = 0 AND bitAnd(risk_flags, 1) = 0) AS valid_pv, "
+       "countIf(bitAnd(risk_flags, 1) = 1) AS blocked_pv, countIf(is_bot = 1) AS bot_pv")
 WINDOW = "click_time >= '%s' AND click_time < '%s'" % (FROM.replace("T", " "), TO.replace("T", " "))
 
 def ch(sql):

@@ -4,7 +4,8 @@
 #   B. 维度隔离：同 IP 换 code 不受影响；不同来源 IP 各自独立计数
 #   C. 伪造不可绕：经 nginx 时自带 X-Forwarded-For / X-Real-IP 不改变身份（安全断言）
 #   D. 顺序证据：被频控拦下的请求不消耗 access_limit（余数 = 上限 − 放行数）
-#   E. 事件仍记录：被拦的击进 ClickHouse 且 risk_score=25（否则看板只看到流量凭空消失）
+#   E. 事件仍记录：被拦的击进 ClickHouse 且 **risk_flags 的 bit0 置位**（M4-07 起 blocked_pv 读这一位；
+#      旧写法 risk_score=25 在本部署里给出同一个数，但它是"分数恰好只有一种来源"的巧合，不能当判据）
 #   F. 窗口滑过后恢复放行
 #   G. 配额对账（M2-12）：Redis 权威值镜像进 MySQL；丢键后按快照收口而不是回到满额
 #   H. Redis 停机（放最后）：跳转不跌零，频控退化为进程内计数并带 mode=local 指标（DESIGN 8.3）
@@ -142,22 +143,22 @@ got=0
 for _ in $(seq 15); do
   sleep 2
   got=$(curl -s -m 20 -u "$CH_CRED" 'http://127.0.0.1:8123/' \
-    --data-binary "SELECT count() FROM xsl.click_event FINAL WHERE short_code IN ('$CODE_A','$CODE_B') AND risk_score=25")
+    --data-binary "SELECT count() FROM xsl.click_event FINAL WHERE short_code IN ('$CODE_A','$CODE_B') AND bitAnd(risk_flags, 1)=1")
   [[ "$got" -ge "$EXPECTED" ]] && break
 done
-check "E1 被频控拦下的点击以 risk_score=25 落库" "yes" \
+check "E1 被频控拦下的点击以 bit0 落库" "yes" \
   "$(python3 -c "import sys;print('yes' if int(sys.argv[1]) >= int(sys.argv[2]) else 'no')" "$got" "$EXPECTED")"
 ok_in_ch=$(curl -s -m 20 -u "$CH_CRED" 'http://127.0.0.1:8123/' \
-  --data-binary "SELECT count() FROM xsl.click_event FINAL WHERE short_code IN ('$CODE_A','$CODE_B') AND risk_score=0")
-note "click_event：risk_score=25 共 $got 行（脚本内拦下 $EXPECTED）、risk_score=0 共 $ok_in_ch 行（放行 $allowed）"
+  --data-binary "SELECT count() FROM xsl.click_event FINAL WHERE short_code IN ('$CODE_A','$CODE_B') AND bitAnd(risk_flags, 1)=0")
+note "click_event：bit0=1 共 $got 行（脚本内拦下 $EXPECTED）、bit0=0 共 $ok_in_ch 行（放行 $allowed）"
 # E2/E3（M3-01 对账键的两种含义）：被拦的点击压根没生成跳转目标 → click_id 必须是空串；
 # 放行出去的那些才带得上 xy_click_id。反过来（给拦下的编一个 id）会让对账以为这一击到过落地页。
 blank=$(curl -s -m 20 -u "$CH_CRED" 'http://127.0.0.1:8123/' \
-  --data-binary "SELECT count() FROM xsl.click_event FINAL WHERE short_code IN ('$CODE_A','$CODE_B') AND risk_score=25 AND click_id=''")
+  --data-binary "SELECT count() FROM xsl.click_event FINAL WHERE short_code IN ('$CODE_A','$CODE_B') AND bitAnd(risk_flags, 1)=1 AND click_id=''")
 check "E2 被拦击的 click_id 为空串" "yes" \
   "$(python3 -c "import sys;print('yes' if int(sys.argv[1]) >= int(sys.argv[2]) else 'no')" "$blank" "$EXPECTED")"
 filled=$(curl -s -m 20 -u "$CH_CRED" 'http://127.0.0.1:8123/' \
-  --data-binary "SELECT count() FROM xsl.click_event FINAL WHERE short_code IN ('$CODE_A','$CODE_B') AND risk_score=0 AND click_id<>''")
+  --data-binary "SELECT count() FROM xsl.click_event FINAL WHERE short_code IN ('$CODE_A','$CODE_B') AND bitAnd(risk_flags, 1)=0 AND click_id<>''")
 check "E3 放行的点击都带对账键" "yes" \
   "$(python3 -c "import sys;print('yes' if int(sys.argv[1]) >= int(sys.argv[2]) else 'no')" "$filled" "$ok_in_ch")"
 

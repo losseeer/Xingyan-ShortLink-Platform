@@ -22,8 +22,8 @@
 | M5-02 | 热路径 MySQL 超时与降级（F11） | ✅ | 内层池 + 外层池 + 驱动三层各给了预算；回源失败改判为"未命中且**不缓存**"；`drill-8-3.sh` 的 M 段加到 12 条断言、全表 **40/40** |
 | M5-03 | 有状态容器补 restart（F15） | ✅ | 七处补 `unless-stopped`（含 observability 两个）；顺带更正一条**假实测**（J-b 的 `kill -9 1` 打不进 PID 1）；`accept-m5-03.sh` 16/16、drill 的 J 段 7/7 |
 | M5-04 | 暴露面收窄 + Redis 认证（F6/F9） | ✅ | 11 个宿主端口只绑 127.0.0.1（入口 80/443/8081 保留）、Redis 起 requirepass；`accept-m5-04.sh` 13/16→**13/13**（含项目第一条安全负向断言）；全量回归重跑 |
-| M5-05 | outbox 死信可复活（F3） | 🟡 代码与验收脚本已就位，跑在下一格之后 | `syncOnce(code, includeDead)` 默认关、`make outbox-resurrect`、`markDelivered` 带上原状态；`accept-m5-05.sh` + 活体测试一条 |
-| M5-06 | 字典刷新不持锁做 IO（F12） | 🟡 代码已改（可跳过的锁 + `contended` 观测位），测量脚本先跑红了 | **评审这条的幅度不成立**：实测 `nextLoadAt` 在查询之前就置，20 并发里只有 2 击排在监视器上（p50 47ms 与基线同量级）——尖刺不是全实例的，见 §4 |
+| M5-05 | outbox 死信可复活（F3） | ✅ | `syncOnce(code, includeDead)` 默认关、`make outbox-resurrect`、`markDelivered` 带上原状态；`accept-m5-05.sh` **17/17** + 活体测试一条 |
+| M5-06 | 字典刷新不持锁做 IO（F12） | ✅（评审这条的**幅度**被实测否证，见 §4/§5） | **评审这条的幅度不成立**：实测 `nextLoadAt` 在查询之前就置，20 并发里只有 2 击排在监视器上（p50 47ms 与基线同量级）——尖刺不是全实例的，见 §4 |
 
 ## 3. 实测数字与凭证
 
@@ -54,6 +54,15 @@
 | 8.3 全表演练 | 36 条（M3-09 存档） | **40/40**（M 段净增 4 条） | `bench/reports/2026-10-21-0117-m3-drill-8-3.md` |
 | 冻结形态（`docker pause`，TCP 不断但不回包） | — | 连打 6 次 = `10.0s、10.0s、1.02s、1.05s、1.04s、1.03s`：**前两次仍被 nginx 斩成 504** | 本文件 §6 第一条，归因待 M5-06 复跑 |
 | 全仓回归（M5-02 之后） | 0 失败 | **202 测 / 0 失败 / 0 跳过**（新增 `dbErrorDegradesToMissWithoutCachingAnything`） | `make verify` |
+| 暴露面（M5-04 修复前） | DESIGN 9.4 写着"仅监听 localhost" | 11 个宿主端口发布在 `0.0.0.0`、Redis 免密：同网段 `HGETALL sl:tenant:api` 就能拿走全部租户 api_key | 评审 F6/F9 + `git show abf447d^:deploy/compose/docker-compose.yml` |
+| 暴露面（M5-04 修复后） | — | 从宿主非回环 `10.210.66.7` 连这 11 个端口**全部连不上**（裸 socket = ConnectionRefused），同一批端口从 `127.0.0.1` **全部可用**，80/443/8081 对 LAN 仍开放 | `scripts/accept-m5-04.sh` A1/B1/B2/B4 **13/13** |
+| Redis 认证（M5-04） | 免密 | 无口令的 `PING`/`HGET` 被拒（`-NOAUTH`），带口令读 `sl:tenant:api` 照常；建链 + 回源写回 + 经 nginx 跳转三条真实路径都通 | 同上 C1–C4、D1–D4 |
+| 全量回归（M5-04 之后） | 15 套 + 演练 + demo | 13 套一次通过；`accept-m1-10`、`accept-m3-05` 首轮各红 2 条，**定性为宿主饱和**（load average 92–125）与前一支脚本刚重建过 consumer，单跑复验 **19/19**、**55/55**；`drill-8-3.sh` **41/41**、`make demo` 退出码 0 | `/tmp/m504-sweep.log` 分段计数 + 复跑输出 |
+| 死信复活（M5-05） | 修复前：`status=2` 之后 relay 与定点补偿都只扫 0，**有指标没动作** | `?includeDead=true` → `scanned_dead=1`、缺行补 insert、**归属索引成对补回**、缓存带上、状态收到 1；不带该参数时 `scanned=0`；再捞一次为空 | `scripts/accept-m5-05.sh` **17/17** |
+| 死信不许把版本写回 | — | 表 v9 / 事件 v1 那条捞起来算 superseded，路由与缓存都保持 v9 | 同上 E1–E3 |
+| 字典刷新的尖刺幅度（M5-06） | 评审写的是"其余请求整批排在监视器上" | MySQL 冻住、20 并发：**修复前也只有 2/20 击受影响**（p50 与基线同量级，等的那两击 ~5s）——`doReload()` 在查询之前就把 `nextLoadAt` 置到未来，后来的请求在 `snapshot()` 短路 | `accept-m5-06.sh` A/B 段（基线 p50 9–81ms、冻住 p50 28–51ms、max 5.05–5.07s）**7/7** |
+| 跳过位可读（M5-06） | 惰性注册的指标"读不到"与"没发生"同形 | `contended` 改为**构造时注册**，值 0 也在 `/actuator/prometheus` 上读得到 | 同上 B2 + DESIGN 8.5 |
+| 全仓回归（M5-05/06 之后） | 0 失败 | **203 测 / 0 失败 / 0 跳过**（新增 `aDeadEventIsInvisibleToRelayButResurrectableOnDemand`）；受影响旧验收复跑 `accept-m3-02` **62/62**、`accept-m4-08` **34/34** | `make verify` + 两条脚本 |
 
 > 口径纪律：本轮跑出来的绝对值只在"本机此刻只跑这套栈"的条件下成立；`accept-m5-01.sh` 的时长（~13 分钟）是接缝测试的固有成本，不是脚本写得慢。
 
@@ -69,6 +78,8 @@
 | jump 的 `socketTimeout` 从 3000 收到 **1500** | 实测第一版 3000 时，冻结形态下"借到一条僵尸连接"的那一击要等满 3s 才失败；`link_route` 是按主键的单行查询，正常 1–5ms，1.5s 已是 300 倍余量 | 按侧给口径：数据面 1500（用户正在等那一跳），管理面 10000（误杀一次正常批量写的代价比让运营多等两秒更糟） |
 | **一条被记成事实的假实测**（v2.16.0 起写在 DESIGN 8.3）：「容器内 PID 1 被 `kill -9` 之后 19s 自动回 healthy」 | `kill -9 1` 从 `docker exec` 打进容器里对 **namespaced init 无效**（内核只投递"目标装了 handler 的信号"，SIGKILL 默认动作是终止 ⇒ 丢掉）。当时的断言是"最终回到 healthy"，一个**根本没死过**的容器当然满足它，于是 19s 被读成自愈时间；真实情况是那一轮 J-b 之前 J-a 刚手工 start 过 | 注入手法改成 SIGTERM（mysqld/nginx/JVM 都装了 handler，收到就自己退出 = "没有 API 停止请求"那条路），并**新增一条断言 `RestartCount` 必须增加**——它才是"是 Docker 拉的、不是人 start 的"的证据；改完之后 19s 这个数恰好没变，但这次是真的（J 段 7/7）。教训同族：**测量前要证明注入生效**，否则断言的是自己的假设 |
 | `unless-stopped` 而不是 `always` | 两者对"进程自己结束"都会自愈，差别只在人为停止后**守护进程重启**时：`always` 会把有意停掉的数据库强行唤醒 | compose 注释写死这条差别（演练/备份/轮换口令期间"它就是该停着"），并在验收里留一条负向断言（`docker stop` 的 Redis 25s 内不许自己回来）|
+| M5-05 第一版红 9 条，看起来像"复活功能坏了" | 三条都是**脚本自己造的**：① 自造短码 15 字符超过 12 的上限 → `link_route` 那条 INSERT 报 data too long；② 手工把事件插进 `xsl_00`，而 outbox 按 `tenant_id` 分片（1001 % 2 = 1 → `xsl_01`）→ `markDelivered` 找不到那一行，状态收不到 1；③ 只 `UPDATE version` 不改 `route_json` 里的 version → 缓存侧 Lua 看到的是 JSON 那份，E3 读不到值 | 夹具改成**由应用自己写**（建真链 → 删 `link_route`/`code_tenant_index` → 把 outbox 那行置 2），"创建时半路失败"本来就是这个形状，脚本从此不猜分片规则；`bump_route` 同时改列与 JSON；`P0` 加一条"死信所在分片与应用一致"的前置断言——这类错要在 P0 停，而不是把后面全染红 |
+| 同一天里第三次"环境故障被读成产品回归" | m5-05 复跑前又红 9 条：上一支脚本刚 `docker pause` 过 MySQL，解冻 5 秒后应用池里那批僵尸连接要失败几次才被标断 | `accept-m5-05.sh` 开头加"环境能写"的有界闸门（不满足就 FATAL，不产出红），`accept-m5-06.sh` 收尾加"解冻后等 MySQL 真的答话"。规矩收敛成一句：**前置断言要断"我需要什么"** |
 | 脚本里 `ATTEMPTS=$i` 读出来永远是 0 | `create_link` 在命令替换的子 shell 里赋值，父 shell 拿不到——**ITER-M3 §4 早就记过同一课**（数组带不出来，所以走文件） | 改成写进 `$ATTEMPT_FILE`，读回来是"第 1 次成功"。同一个坑第二次踩，说明"赋值带不出子 shell"这条要放进写脚本前的检查单，而不是只记在 ITER 里 |
 | **我的实验手法弄红了别人的断言**：用 `docker network disconnect` 制造黑洞之后，`drill-8-3.sh` 的 M5/M6（恢复后新建/冷码重新跳转）连着红 | Docker 重新接入网络时不会恢复 compose 的服务别名，实测容器内 `mysql` 这个 DNS 名从此解析不出来（`UnknownHostException: mysql`）——症状长得像"我的改动把恢复弄坏了" | 改用 `docker pause/unpause`（进程冻结、TCP 保留，不碰网络），并把这条写进 DESIGN 8.3 的演练手法注记；别名靠 `docker compose up -d --force-recreate mysql` 恢复。**这是环境自伤，不是产品回归**：修好手法后 M 段 12/12、全表 40/40 |
 | DESIGN 6.3-3 与 README 里"`lookback-minutes` 默认 3 / 回看 3 个已关闭分钟" | 与代码不符（M5-01 之后是 6），而"3"正是 F1 的成因 | 两处都改成 6，并写明 **6 是接缝下限、不是余量**；compose 与 yml 同时改，只改一处等于没改（M2-33 那一课） |
@@ -87,6 +98,11 @@
   同理 Redis 的 C1（无口令被拒）与 C3（带口令能读）成对。这是本项目第一条安全断言，形状就按这个来。
 - **`unless-stopped` 的语义差在"人为停过之后守护进程重启"这一档**——写脚本的人容易把它当 `always` 的近义词，
   而演练/备份/轮换口令期间"我停的库不该被后台唤醒"是运维意图（compose 注释里写死了这条）。
+- **死信只有"人点名"这一条路**：`syncOnce(code)`（含定时任务）永远 `includeDead=false`——自动捞会让一条坏 payload 重新吃满批次额度，
+  而那正是当初置 2 要防的事。配套两处细节：`markDelivered` 的 WHERE 带上"这一行被扫出来时的状态"（否则复活成功也收不到 1，台账与指标互相矛盾）；
+  重放仍走 version 条件写，所以"旧事件不许把路由写回旧值"这条既有性质自动覆盖死信，做成 E 段断言。
+- **指标要在构造时注册，而不是在第一次发生时才出现**：`contended` 值为 0 也必须读得到——否则"没发生过"与"没埋点"同形。
+  这是 M3-02 那条"写进 8.5 的指标必须被读到过"的下半句：光被读到还不够，**读到的那个 0 也要有意义**。
 - **M5-06 不照单全收评审的幅度**：评审说"每 30 秒一个线程持锁查库、其余请求排在监视器上"。结构上确实持锁做 IO（改它是对的），
   但"全实例尖刺"这一半被实测否证——`doReload()` 在查询**之前**就把 `nextLoadAt` 置到未来，
   所以后到的请求走的是 `snapshot()` 的短路分支，20 并发里只有 2 击真的等过（p50 47ms，与基线 35ms 同量级）。
@@ -117,6 +133,11 @@
   Redis 也仍然没有 `maxmemory-policy`（`mem_limit: 512m` 配默认 `noeviction`，写满时报错而不是淘汰——评审 F10 那一格）。
   解除条件：出现跨机部署（那时"拓扑隔离"这个前提整体失效）；或本机 Redis 真的撞到过 `command not allowed` 类的写失败。
   两条都写在 DESIGN 9.4 / ITER 这一节，不当成已覆盖。
+- **M5 第一波（M5-00…M5-06）到此收口**（= 本里程碑的全部范围）：四格修掉的是评审的 F1、F11、F15、F6/F9，两格修掉 F3、F12；
+  剩下的 F2（ClickHouse 长故障丢批）、F5/F7/F8/F10（鉴权代码化、Redis ACL/TLS）、F21–F25（并发缺陷）、F26（`click_stat_minute` 去留）、
+  F16/F17/F18（CI、采集器、迁移工具）**只列不做**，第二波要单独定范围与出口标准。
+- **`xsl_jump_*_snapshot_total{result="contended"}` 长期为 0 是预期**：它是"结构上允许跳过"的占位，不是健康度指标。
+  真要它涨，得先把"预置 `nextLoadAt`"这套短路逻辑换成后台刷新线程——那是另一格，本轮刻意不做（评审 F12 的幅度已被实测否证，没有为此加复杂度的理由）。
 - **`accept-*` 这套批次在宿主饱和时不可信**（本轮 m1-10/m3-05 的假红）。做法上的约束：批次跑之前记一次 `uptime` 的 load average，
   跑完再记一次，写进当期 ITER——这是"复跑绿了"之外唯一能事后分辨的证据。
 - **真·异常终止（SIGSEGV / OOM kill）这条路径仍未验证**，本机无法安全注入：SIGKILL 打不进 PID 1，而把 Docker VM 逼到 OOM 会连带用户的其他容器。

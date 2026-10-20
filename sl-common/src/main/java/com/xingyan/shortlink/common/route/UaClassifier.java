@@ -25,10 +25,41 @@ public final class UaClassifier {
 
     private final List<Rule> containers;
     private final List<Rule> devices;
+    /** 编译后特征表的短哈希（M4-02）。构造时算一次——跳转路径不为了一个版本号多花一次哈希。 */
+    private final String fingerprint;
 
     public UaClassifier(List<UaFeature> containers, List<UaFeature> devices) {
         this.containers = compile(containers, "xsl.jump.ua.containers", UaContainer::fromKey);
         this.devices = compile(devices, "xsl.jump.ua.devices", UaDevice::fromKey);
+        this.fingerprint = fingerprintOf(this.containers, this.devices);
+    }
+
+    /**
+     * 特征表指纹（8 位十六进制）：{@code click_event.feature_version} 用它，
+     * 于是「改了特征」在数据上与「没改」不再是同一个样子（DESIGN 4.2/6.4，M4-05 把它并进规则快照的版本里）。
+     */
+    public String fingerprint() {
+        return fingerprint;
+    }
+
+    private static String fingerprintOf(List<Rule> rulesA, List<Rule> rulesB) {
+        StringBuilder sb = new StringBuilder();
+        for (List<Rule> rs : List.of(rulesA, rulesB)) {
+            for (Rule r : rs) {
+                sb.append(r.key()).append('=').append(String.join(",", r.tokens())).append(';');
+            }
+        }
+        try {
+            byte[] digest = java.security.MessageDigest.getInstance("SHA-256")
+                    .digest(sb.toString().getBytes(java.nio.charset.StandardCharsets.UTF_8));
+            StringBuilder hex = new StringBuilder(8);
+            for (int i = 0; i < 4; i++) {
+                hex.append(String.format("%02x", digest[i]));
+            }
+            return hex.toString();
+        } catch (java.security.NoSuchAlgorithmException e) {
+            throw new IllegalStateException("SHA-256 不在的 JVM 跑不了本项目", e);
+        }
     }
 
     /** 容器判定：全不命中＝{@link UaContainer#UNKNOWN}（规则侧靠 default 兜底，见 DESIGN 6.2）。 */

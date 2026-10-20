@@ -23,8 +23,8 @@
 | # | 来源 | 状态 | 说明 |
 |---|---|---|---|
 | M4-00 两个决策数字实测 | 计划内（第一格） | ✅ 完成（2026-10-20） | 见 §3 第一、二行与存档 `bench/reports/2026-10-20-1105-m4-00-probe.md`。两个预设都被数字推翻：全表 `ALTER UPDATE` 不是「重操作」而是 **953–1879 ms**；不带版本列的 Replacing 去重不是「版本大的赢」而是**后写的赢**（先写新内容再写旧内容，`FINAL` 读到旧的那条）。第三条顺带量到：`uniqExact(event_id)` 在 48M 行上撞 1.80 GiB 内存上限，所以「去重计数」不能当备份读回的不变量 |
-| M4-01 契约先行 | 计划内 | 🔄 进行中（2026-10-20 落笔） | DESIGN 4.2 两列新语义、5.3 第 2/3/4 层重写、6.4 三条公式重定 + 四者关系、8.5 五个新指标、第十章 M4 行、版本号 v2.17.0、本文件建档。**代码一行未动** |
-| M4-02 risk_flags 列与消息体 | 计划内 | ⏳ 未开始 | 历史行读法已据 M4-00 定为**回填一次**（秒级 mutation），不留双口径兼容式 |
+| M4-01 契约先行 | 计划内 | ✅ 完成（2026-10-20） | DESIGN 4.2 两列新语义、5.3 第 2/3/4 层重写、6.4 三条公式重定 + 四者关系、8.5 五个新指标、第十章 M4 行、版本号 v2.17.0、本文件建档。**代码一行未动** |
+| M4-02 risk_flags 列与消息体 | 计划内 | ✅ 完成（2026-10-20） | DDL 走 `make ch-schema` 幂等加列（新卷建表即带、老卷 `ADD COLUMN IF NOT EXISTS`，现在 20 列）；`ClickEvent` 两字段 + `ClickHouseWriter.toRow` 两列 + `UaClassifier.fingerprint()`（构造时算一次的 8 位短哈希）+ `JumpChain` 落 `ua-<hash>`；历史行按 M4-00 的数字**回填一次**（`scripts/risk-backfill.sh`，实测待回填 1 行 / 2s / 复跑根本不发 mutation），不留双口径兼容读法。**为什么 mutation 不写进 init SQL**：那里没有条件判断，放进去等于每次 `make ch-schema` 都新起一条 mutation 记录 |
 | M4-03 risk_rule 行式真源与编译快照 | 计划内 | ⏳ 未开始 | 失效通知复用 `xsl:route:evict` 还是新开一条，在 M4-03 动笔前定死 |
 | M4-04 jump 侧评分执行 | 计划内 | ⏳ 未开始 | 含「全关时行为等价于今天」这条回归基线 |
 | M4-05 UA 特征热更新 + feature_version | 计划内 | ⏳ 未开始 | |
@@ -42,12 +42,15 @@
 | 全表 `ALTER TABLE … UPDATE` 的代价（决定历史行是回填还是兼容读法） | 计划要求「由数字决定」 | 在 48,358,427 行 / 1.69 GiB / 5 个活跃 part 的副本上两次全表 mutation：**合计 953 ms 与 1879 ms**，最慢单 part（1.21 GiB / 34,706,141 行）1102 ms；`ALTER` 语句本身 0.17 s 返回（异步）；**读侧即时**——mutation 未完成时 `countIf` 已读到新值。参照量：整表 `INSERT INTO … SELECT *` 复制一份要 **171 s**（这才是「重建表加版本列」那条路的代价下限） | `bench/reports/2026-10-20-1105-m4-00-probe.md`（`system.part_log` 的 `MutatePart` 聚合，复现命令在存档末尾） |
 | 不带版本列的 ReplacingMergeTree 重插同键行留哪条（决定第 4 层能不能靠重插修正） | 不能靠文档推，必须实测 | **后写入的那条赢**：同键两行 A=(is_bot=0,ver=1)、B=(is_bot=1,ver=2)，先 A 后 B 读 `FINAL` 得 B；**先 B 后 A 得 A**（较旧内容胜出，列里的 `ver` 完全不参与比较）。同 part / 跨 part / `OPTIMIZE FINAL` 后三种读法各 5 轮均一致。另一条对照：同分钟三条不同 `event_id` **不会被折叠**（排序键含 `event_id`），所以修正只覆盖同一事件 | 同上 |
 | `uniqExact(event_id)` 能否当备份读回的不变量 | 我曾考虑它比 `count()` 更抗合并 | **不能**：48M 行上 `Code 241 Memory limit (total) exceeded: would use 1.81 GiB, maximum: 1.80 GiB`（容器 `mem_limit=2g`），两次独立尝试同样失败 ⇒ 校验要么按分区/天切片后再聚合，要么继续用计数区间 | 同上；M3-09 那次同样失败过一次（当时未记录） |
+| 新两列的端到端可用性（事件 → Kafka → 批量消费 → CH 列） | 列加了但写不进去，等于 M4-07 换口径后所有点击都成「没被拦、依据不明」 | ✅ `ClickPipelineLiveTest` 加断言并全绿：`sum(risk_flags)=2`（两行各 1）、`uniqExact(feature_version)=1` 且值原样为 `ua-deadbeef`；jump 侧 `Direct302ResolverTest` 12 测全绿并新增一条断言「被频控拦下的那条事件 JSON 里有 `"feature_version":"ua-`」；`UaFeatureTableTest` 4 测全绿，含新加的一条：**同一张表两次构造指纹相同、加一个 token 必须换指纹**（否则 M4-05 的热更新在数据上仍不可见） | `make verify`（全仓 174 测的复跑在 M4-09 契约回归那一格做）本轮只跑了受影响的四个测试类：**25 测 / 0 失败 / 0 错误**——`UaFeatureTableTest` 4、`Direct302ResolverTest` 12、`ClickPipelineLiveTest` 1、`StatsServiceLiveTest` 8 |
+| 历史行 bit0 回填的代价与幂等 | 「回填会不会变成每次都要重跑的慢操作」 | 待回填 **1 行**（本机 48M 行里只有这一行 `risk_score>=25`——历史点击大多被各验收脚本按码清掉了），mutation **2s** 完成并复核 `剩余待回填=0`；**复跑时待发 0 行、语句根本不发**（这就是幂等的形态） | `scripts/risk-backfill.sh` 两次输出（含 `RESULT risk-backfill pending=1 before=0 after=1 seconds=2`） |
 
 ## 4. 与设计的偏差及回写
 
 | 偏差点 | 原因 | 处理（改代码回 DESIGN / 改 DESIGN 记录现状，注明小节） |
 |---|---|---|
-| （待补） | | |
+| **活体测试缺口令时不是跳过，而是报「ClickHouse 认证失败」**：`ClickPipelineLiveTest` 直接 403 `password is incorrect`，看起来像产品把口令配错了 | 那两个 consumer 测试写的是 `getOrDefault("XSL_CH_PASSWORD", "")`——拿空串去连；而 `infraUp()` 只探端口通不通，探不到"凭据没加载"。其余活体测试（`DomainPolicyLiveTest`、`ShardingRoutingVerificationTest`、mock 那两个）都是 `assumeTrue(password != null && !isBlank)` 的跳过形状，**同一个约定在两处被写成了另一种** | 两个 consumer 测试改成同一形状（缺变量 → 跳过并写明「make verify 会从 .env 注入」），并实测两种路径：**不加载 .env 跑 ⇒ `Tests run: 0`（跳过）**，`set -a; . deploy/compose/.env` 后跑 ⇒ 9 测全绿。**教训：端口可达 ≠ 环境就绪**，凡是"从环境变量取凭据"的活体测试都要把"没取到"当成环境不满足来跳过，否则报出来的是一条假的产品故障（这条与 ITER-M3 §4「构建工具消失是虚惊一场」同一族） |
+| 断言里我一开始写的是 `2\|["ua-deadbeef"]`，实际读回 `2\|['ua-deadbeef']` | `clickhouse-client` 原生协议把数组元素渲染成单引号，HTTP + `JSONEachRow` 才是双引号——**拿数组字符串当期望值，测的其实是客户端格式** | 改成三个标量拼一条串（`sum(risk_flags)`、`uniqExact(feature_version)`、`any(feature_version)` 用 concat 连起来），期望值 `2\|1\|ua-deadbeef`，值与格式都唯一。这类"断言碰巧依赖渲染方式"的坑与 ITER-M3 §4 那条 UInt64 输出成字符串是同族 |
 
 ## 5. 本期决策记录
 

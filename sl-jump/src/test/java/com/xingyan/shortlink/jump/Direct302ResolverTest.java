@@ -169,6 +169,8 @@ class Direct302ResolverTest {
         verify(kafka).send(cap.capture());
         String ev = String.valueOf(cap.getValue().value());
         assertTrue(ev.contains("\"risk_score\":25"), ev);
+        // M4-02：判定依据的版本从跳转路径就要带上（没有它，"改了特征表"在数据上和"没改"一样）
+        assertTrue(ev.contains("\"feature_version\":\"ua-"), ev);
         // 被拦的点击压根没生成跳转目标，也就没有 xy_click_id —— 空串，不是现场编一个
         // （编出来的 id 会让对账以为"这一击到过落地页"）
         assertTrue(ev.contains("\"click_id\":\"\""), ev);

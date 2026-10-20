@@ -41,8 +41,11 @@ class ClickPipelineLiveTest {
     @BeforeAll
     static void up() {
         assumeTrue(infraUp());
-        ch = new ClickHouseWriter("http://localhost:8123/", "xsl_app",
-                System.getenv().getOrDefault("XSL_CH_PASSWORD", ""), "xsl");
+        // 缺口令要跳过而不是拿空串去连：直接连会得到 403 "password is incorrect"，
+        // 长得像产品认证坏了（其余活体测试都是这个 assumeTrue 形状，这里此前漏了）
+        String password = System.getenv("XSL_CH_PASSWORD");
+        assumeTrue(password != null && !password.isBlank(), "缺 XSL_CH_PASSWORD（make verify 会从 .env 注入）");
+        ch = new ClickHouseWriter("http://localhost:8123/", "xsl_app", password, "xsl");
     }
 
     @AfterAll
@@ -77,6 +80,10 @@ class ClickPipelineLiveTest {
         e.setCampaignId("cm-1");
         e.setTenantId(1001);
         e.setUtmParams("{}");
+        // M4-02：事实位与判定版本要能整条链路走过去（事件 → Kafka → 批量消费 → CH 两列）。
+        // 这里写的是合成值，测的是"列在不在、有没有被写丢"，不是分类对不对（那归 accept-m4-08.sh）。
+        e.setRiskFlags(1);
+        e.setFeatureVersion("ua-deadbeef");
         return e;
     }
 
@@ -138,5 +145,14 @@ class ClickPipelineLiveTest {
                 + "xsl.click_event FINAL WHERE short_code = '" + CODE + "')");
         assertTrue(landed.contains("c-" + idA) && landed.contains("c-" + idB),
                 "click_id 应随事件落库，实际读到 " + landed);
+
+        // M4-02：risk_flags / feature_version 落库。这两个值一旦写丢，M4-07 换口径后看板会把
+        // 所有点击都算成"没被拦、依据不明"，而那种失败在接口上是绿的（数字照样有，含义已经空了）。
+        // 不用数组输出：clickhouse-client 会把元素渲染成 'ua-deadbeef'（单引号），
+        // 拿它当期望值等于在测客户端格式。三个标量拼一条串，值与格式都唯一。
+        String flags = ch.scalar("SELECT concat(toString(sum(risk_flags)), '|', toString(uniqExact(feature_version)), "
+                + "'|', any(feature_version)) FROM xsl.click_event FINAL WHERE short_code = '" + CODE + "'");
+        assertEquals("2|1|ua-deadbeef", flags.replace(" ", ""),
+                "risk_flags 应两行各为 1、feature_version 应原样落库");
     }
 }

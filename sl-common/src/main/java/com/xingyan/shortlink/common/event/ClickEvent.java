@@ -32,6 +32,10 @@ public class ClickEvent {
     private String utmParams;
     private int riskScore;
     private int isBot;
+    /** 事实位图（DESIGN 4.2/6.4）：bit0 被频控拦下、bit1 UA 命中自动化特征、bit2 Referer 缺失、bit3 命中 IDC 段 */
+    private int riskFlags;
+    /** 判定所依据的快照短哈希（UA 特征 + 已启用规则）；没有它，「改了特征」在数据上与「没改」一样 */
+    private String featureVersion;
     private long tenantId;
 
     public String getEventId() { return eventId; }
@@ -70,6 +74,10 @@ public class ClickEvent {
     public void setRiskScore(int riskScore) { this.riskScore = riskScore; }
     public int getIsBot() { return isBot; }
     public void setIsBot(int isBot) { this.isBot = isBot; }
+    public int getRiskFlags() { return riskFlags; }
+    public void setRiskFlags(int riskFlags) { this.riskFlags = riskFlags; }
+    public String getFeatureVersion() { return featureVersion; }
+    public void setFeatureVersion(String featureVersion) { this.featureVersion = featureVersion; }
     public long getTenantId() { return tenantId; }
     public void setTenantId(long tenantId) { this.tenantId = tenantId; }
 }

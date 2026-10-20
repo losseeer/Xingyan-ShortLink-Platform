@@ -174,6 +174,9 @@ abstract class JumpChain implements JumpResolver {
         ev.setTraceId(traceId);
         ev.setUtmParams(utmParams(request));
         ev.setRiskScore(riskScore);
+        // M4-02：判定依据的版本先落库（M4-04 起它会并上规则快照的版本，成为 risk_flags/is_bot 的证据链）。
+        // 没有这一列，"改了特征表"在数据上和"没改"长得一模一样——那 M4-05 的热更新就无从验证。
+        ev.setFeatureVersion("ua-" + uaClassifier.fingerprint());
         ev.setTenantId(rc.tenantId());
         return ev;
     }

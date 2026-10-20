@@ -153,6 +153,22 @@ class UaFeatureTableTest {
         }
     }
 
+
+    /** M4-02：指纹是 feature_version 的全部内容，所以它必须**稳定**（同表同值）且**敏感**（改一个 token 就变）。*/
+    @Test
+    void fingerprintIsStableAndSensitiveToTheTable() {
+        UaClassifier a = new UaClassifier(shippedRaw("containers"), shippedRaw("devices"));
+        UaClassifier b = new UaClassifier(shippedRaw("containers"), shippedRaw("devices"));
+        assertEquals(a.fingerprint(), b.fingerprint(), "同一张表两次构造应得同一个指纹");
+        assertEquals(8, a.fingerprint().length(), "指纹是 8 位十六进制，落进 LowCardinality 列不肥");
+        List<UaFeature> tweaked = new ArrayList<>(shippedRaw("containers"));
+        UaFeature first = tweaked.get(0);
+        tweaked.set(0, new UaFeature(first.key(), java.util.stream.Stream.concat(
+                first.tokens().stream(), java.util.stream.Stream.of("zzz-extra-token")).toList()));
+        org.junit.jupiter.api.Assertions.assertNotEquals(a.fingerprint(),
+                new UaClassifier(tweaked, shippedRaw("devices")).fingerprint(),
+                "加一个 token 就必须换版本号——否则 M4-05 的热更新在数据上仍然不可见");
+    }
     @SuppressWarnings("unchecked")
     private static Map<String, Object> path(Map<String, Object> root, String... keys) {
         Object cur = root;

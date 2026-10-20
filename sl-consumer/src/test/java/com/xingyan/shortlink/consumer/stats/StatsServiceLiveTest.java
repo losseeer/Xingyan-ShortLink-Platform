@@ -46,8 +46,10 @@ class StatsServiceLiveTest {
     @BeforeAll
     static void up() throws Exception {
         assumeTrue(portOpen(), "ClickHouse 8123 不可达");
-        ch = new ClickHouseWriter("http://localhost:8123/", "xsl_app",
-                System.getenv().getOrDefault("XSL_CH_PASSWORD", ""), "xsl");
+        // 同 ClickPipelineLiveTest：缺口令要跳过，别拿空串去连出一条 403 假故障
+        String password = System.getenv("XSL_CH_PASSWORD");
+        assumeTrue(password != null && !password.isBlank(), "缺 XSL_CH_PASSWORD（make verify 会从 .env 注入）");
+        ch = new ClickHouseWriter("http://localhost:8123/", "xsl_app", password, "xsl");
         stats = new StatsService(ch, 24, 31);
 
         // 6 击落在"上一分钟"，4 击落在"这一分钟"，其中 2 击 risk_score=25（被频控拦下的那一档）

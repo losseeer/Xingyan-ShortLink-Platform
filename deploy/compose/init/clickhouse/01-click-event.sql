@@ -28,6 +28,8 @@ CREATE TABLE IF NOT EXISTS xsl.click_event
     utm_params   String,
     risk_score   UInt8,
     is_bot       UInt8,
+    risk_flags   UInt8,
+    feature_version LowCardinality(String),
     tenant_id    UInt64
 )
 ENGINE = ReplacingMergeTree
@@ -37,6 +39,13 @@ ORDER BY (short_code, click_time, event_id);
 -- 老数据卷：ADD COLUMN 只改元数据，不重写已有 parts；读旧 part 时该列返回默认值空串
 -- （空串的两种含义见 DESIGN 4.2：M3-01 之前的历史行、以及被频控拦下的点击）。
 ALTER TABLE xsl.click_event ADD COLUMN IF NOT EXISTS click_id String AFTER short_code;
+
+-- M4-02：事实位与判定版本。risk_flags 的位含义（bit0 被频控拦下 / bit1 UA 命中自动化特征 /
+-- bit2 Referer 缺失 / bit3 命中 IDC 段）与 feature_version 的语义见 DESIGN 4.2/6.4。
+-- 历史行的 bit0 不在这里回填：ClickHouse 的 SQL 文件里没有条件判断，把 mutation 放进这份幂等重放
+-- 会让每次 `make ch-schema` 都留下一条 mutation 记录。回填走 scripts/risk-backfill.sh（一次性、可重跑）。
+ALTER TABLE xsl.click_event ADD COLUMN IF NOT EXISTS risk_flags UInt8 AFTER is_bot;
+ALTER TABLE xsl.click_event ADD COLUMN IF NOT EXISTS feature_version LowCardinality(String) AFTER risk_flags;
 
 CREATE TABLE IF NOT EXISTS xsl.click_stat_minute
 (

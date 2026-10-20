@@ -192,6 +192,8 @@ public class ClickHouseWriter {
         n.put("utm_params", nz(e.getUtmParams()));
         n.put("risk_score", e.getRiskScore());
         n.put("is_bot", e.getIsBot());
+        n.put("risk_flags", e.getRiskFlags());
+        n.put("feature_version", nz(e.getFeatureVersion()));
         n.put("tenant_id", e.getTenantId());
         return n;
     }

@@ -7,6 +7,7 @@ import com.xingyan.shortlink.common.route.RouteRule;
 import com.xingyan.shortlink.common.route.UaClassifier;
 import com.xingyan.shortlink.jump.event.ClickEventProducer;
 import com.xingyan.shortlink.jump.risk.RateLimiter;
+import com.xingyan.shortlink.jump.risk.RiskService;
 import com.xingyan.shortlink.jump.route.RouteRepository;
 import com.xingyan.shortlink.jump.target.Target;
 import com.xingyan.shortlink.jump.target.TargetKind;
@@ -53,9 +54,10 @@ public class DynamicRouteResolver extends JumpChain {
                                 MeterRegistry registry,
                                 UaClassifier uaClassifier,
                                 UrlLinkProvider urlLinkProvider,
+                                RiskService risk,
                                 @Value("${xsl.jump.ip-salt:local-dev-salt}") String ipSalt) {
         this(routes, accessCounter, rateLimiter, clickEvents, idGenerator, mapper, registry,
-                uaClassifier, urlLinkProvider, ipSalt, Clock.systemDefaultZone());
+                uaClassifier, urlLinkProvider, risk, ipSalt, Clock.systemDefaultZone());
     }
 
     /** 固定 Clock 的那份给单测用：time_window 的边界判定不能依赖跑测试那天是几号。 */
@@ -68,10 +70,11 @@ public class DynamicRouteResolver extends JumpChain {
                          MeterRegistry registry,
                          UaClassifier uaClassifier,
                          UrlLinkProvider urlLinkProvider,
+                         RiskService risk,
                          String ipSalt,
                          Clock clock) {
         super(routes, accessCounter, rateLimiter, clickEvents, idGenerator, mapper, registry,
-                uaClassifier, urlLinkProvider, ipSalt);
+                uaClassifier, urlLinkProvider, risk, ipSalt);
         this.clock = clock;
     }
 

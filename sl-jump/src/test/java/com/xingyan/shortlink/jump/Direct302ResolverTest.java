@@ -63,8 +63,12 @@ class Direct302ResolverTest {
         UaClassifier uaClassifier = new UaClassifier(
                 List.of(new UaFeature("wechat", List.of("micromessenger"))),
                 List.of(new UaFeature("ios", List.of("iphone"))));
+        io.micrometer.core.instrument.simple.SimpleMeterRegistry riskReg = new io.micrometer.core.instrument.simple.SimpleMeterRegistry();
+        // 规则表在单测里不连库：给一份固定快照（生产默认那两条），评分分支本身由 RiskScorerTest 对着快照测
         resolver = new Direct302Resolver(routes, counter, rateLimiter, producer, new SnowflakeIdGenerator(),
-                mapper, new SimpleMeterRegistry(), uaClassifier, new MockUrlLinkProvider(), "test-salt");
+                mapper, new SimpleMeterRegistry(), uaClassifier, new MockUrlLinkProvider(),
+                com.xingyan.shortlink.jump.risk.RiskTestService.withDefaults(riskReg, "headlesschrome,curl/"),
+                "test-salt");
     }
 
     private void allowAll(int limit) {

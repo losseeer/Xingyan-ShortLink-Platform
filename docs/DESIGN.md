@@ -381,6 +381,7 @@ Xingyan-ShortLink-Platform/          # 实际仓库名（下图按 m1 收口时�
    - 降级：Redis 不可用时退化为进程内窗口计数（见 8.3），并以 `xsl_jump_rate_limit_total{mode="local"}` 与正常路径区分（实现里的标签是 `result=allow|block|error` + `mode=redis|local`，不是把降级塞进 result；本句此前写的是 `{result="degraded"}`，属文档与现实不符，M2-36 按实现改正）。
 3. **行为评分（同步、轻量，v2.17.0 = M4 落地）**：判定依据是 **`xsl_base.risk_rule` 行式真源**（`rule_type / match_value / score / flag_bit / enabled / priority`，复用 6.2 规则双轨的「行式真源 + 编译快照」做法，避免硬编码）；jump 读的是编译快照（带 `feature_version`），不逐请求查库。四类事实位与默认分：bit0 `rate_over` +25（第 2 层置位）、bit1 `ua_headless` +20（无头/自动化串：HeadlessChrome、phantomjs、puppeteer、selenium、playwright、python-requests、okhttp、curl/、spider、bot）、bit2 `referer_absent` +20、bit3 `idc_cidr` +30（单机的等价物是一份可配 CIDR 表，不引 GeoIP）。`risk_score` = 命中规则的分之和（上限 100，UInt8 溢出在校验器里就挡住）；**`is_bot = risk_score >= 40`**。
    - **默认启用哪两条是有依据的**：`rate_over` 与 `ua_headless` 开，`referer_absent` 与 `idc_cidr` **默认关**。理由不是求稳：粉丝从 App 内点开常常没有 Referer，把「无 Referer」单独当 bot 证据在生产里会成片误伤；而本机所有测试流量同时命中它和 `curl/` 串，两条同开会让 `valid_pv` 恒为 0，看板从此读不出任何东西。**一条规则默认开不开，看它在真实流量里的误伤率，不看它看起来像不像风控**。开它们是运维动作（改一行 `enabled`），而「分类真的由规则表驱动、不是硬编码」这件事由 `accept-m4-08.sh` 用「关掉/打开某条规则，那一位必须跟着变」来证明。
+   - **改规则的入口是 `PUT /api/v1/risk/rules`（M4-03 已实现）**：整体替换语义与路由规则一致，任一条非法就整批 400 且库里一行不动；保存成功且内容确实变了才发一次 `xsl:risk:evict` 广播。它是全局字典、不按租户分，所以这组端点不要 `X-Tenant-Id`，也不对看板开放。
    - **本期只标记、不处置**：初稿那句「score >= 40 → 返回验证页/安全落地页」在 M4 **不做**。理由是验收：加一个核验页就把「评分判得对不对」和「处置拦得对不对」搅进同一条断言，出错时分不清是哪一半。取而代之的是一条独立断言：**评分层的任何命中都不改变跳转结果**（302/200/429 的分布与关掉评分层时完全一致）。
 4. **事后审计（异步）**：Consumer 侧二次判定修正 `is_bot`，看板输出「有效点击 / 疑似刷量」双指标。**M4-00 已把两条实现路径的代价量出来**（`bench/reports/2026-10-20-1105-m4-00-probe.md`）：① 直接改明细列的 `ALTER TABLE … UPDATE` 在 48,358,427 行 / 1.69 GiB 的表上**合计 953–1879 ms**（最大单 part 1102 ms），且读侧即时生效（排队期间读到的已是新值）；② 靠重插同键行修正也行得通，但**不带版本列的 ReplacingMergeTree 是「后写的赢」而不是「版本大的赢」**——实测先写 `(is_bot=1, ver=2)` 再写 `(is_bot=0, ver=1)` 时，`FINAL` 读到 0，较旧那份内容胜出。所以第 4 层的形态由 M4-10 按这两个数字定，倾向**低频、串行、幂等的 mutation 修正**，而不是每分钟一次的常态任务：每次 mutation 都要重写 part，跑成分钟级会把 IO 变成长期开销。模型化判定（UA 分布突变、点击-下单时间差聚类）仍在 P2。
 
@@ -516,6 +517,8 @@ UA 解析库维护已知容器特征表（月度更新），未识别 UA 一律�
 | `GET /links/{code}` | 详情 | — |
 | `PATCH /links/{code}` | 更新 | expire_time / access_limit / status |
 | `PUT /links/{code}/rules` | 全量替换路由规则 | rules[]（服务端校验 JSON schema + 目标域名白名单） |
+| `GET /risk/rules` | 读行为评分规则（M4-03） | — |
+| `PUT /risk/rules` | 全量替换评分规则，内容变了才触发失效广播 | rules[]：type/match_value/score/priority/enabled/remark |
 | `GET /stats/links/{code}` | 单链接统计 + 时间序列。**现状只有 `click_count` 一个数**（这行 `from,to,granularity` 从 v2.2 起就是承诺不是事实），M3-05 补成真接口；响应**保留 `click_count` 字段**——`make demo` 与 `accept-m1-09.sh` 都在读它，改名或删掉就是契约破坏 | from,to,granularity=`minute\|hour\|day` |
 | `GET /stats/tenants/{id}/links` | **链接列表**（准确说是"有点击的短码列表"，管理面台账字段不在这里，见 7.2） | from,to,limit,offset |
 | `GET /stats/tenants/{id}/channels` | **渠道漏斗**：渠道 → 点击 →（有效／被频控拦下）三档 + 容器维度细分 | from,to |

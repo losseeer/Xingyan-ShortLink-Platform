@@ -31,7 +31,11 @@ devenv:
 # 于是 `make db-init` 直接把口令打进终端（截图/贴日志就是泄露）。
 # 注意：这个 `sh -c '… "$@"' _` 形态只在 make 里可用（make 把整行交给 shell）；
 # bash 脚本里的 $MYSQL_EXEC 走的是无引号词分裂，塞不进引号，见 scripts/lib-devenv.sh 的注释。
-MYSQL_EXEC := $(COMPOSE) exec -T mysql sh -c 'exec env MYSQL_PWD="$$MYSQL_ROOT_PASSWORD" mysql -uroot "$$@"' _
+# --default-character-set 不是装饰：容器里的 mysql 客户端在非交互（C locale）下默认按 latin1 读进来的文件，
+# 于是 seed SQL 里的中文被逐字节当成一个字符再存一遍 —— 库里留着双重编码的字节，同一个客户端读回来「看着是对的」，
+# 只有换一条正确解码的通路（JDBC，或加了这个参数的客户端）才露出乱码。
+# 这条是 M4-03 给 risk_rule 加 remark 列时撞见的（xsl_base.tenant.name 同样受影响，见 ITER-M4 §4）。
+MYSQL_EXEC := $(COMPOSE) exec -T mysql sh -c 'exec env MYSQL_PWD="$$MYSQL_ROOT_PASSWORD" mysql -uroot --default-character-set=utf8mb4 "$$@"' _
 REDIS_EXEC := $(COMPOSE) exec -T redis redis-cli
 
 # ClickHouse 应用账号：口令经 SQL 在运行时写入，仓库里没有 users.d 明文文件

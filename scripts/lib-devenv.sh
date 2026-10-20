@@ -32,7 +32,8 @@ done
 # `sh -c '… "$@"' _` 让容器自己读 MYSQL_ROOT_PASSWORD（这样连宿主机回显里都没有明文）；
 # 而 bash 脚本里 $MYSQL_EXEC 是无引号词分裂展开的，引号不会被重新解析，塞不进那种写法。
 # 脚本侧不泄露的前提是"没人 echo 这条命令、也没人开 set -x"——目前确实没有（已 grep 核对）。
-MYSQL_EXEC="$COMPOSE exec -T -e MYSQL_PWD=$XSL_MYSQL_PASSWORD mysql mysql"
+# 与 Makefile 的 MYSQL_EXEC 同一条字符集口径（为什么必须显式指定，见 Makefile 里那段注释）
+MYSQL_EXEC="$COMPOSE exec -T -e MYSQL_PWD=$XSL_MYSQL_PASSWORD mysql mysql --default-character-set=utf8mb4"
 MYSQL_CLI="$MYSQL_EXEC -uroot"
 CH_CRED="$XSL_CH_USER:$XSL_CH_PASSWORD"
 export MYSQL_PWD="$XSL_MYSQL_PASSWORD"

@@ -6,6 +6,7 @@ import com.xingyan.shortlink.common.route.RouteConfig;
 import com.xingyan.shortlink.common.route.UaClassifier;
 import com.xingyan.shortlink.jump.event.ClickEventProducer;
 import com.xingyan.shortlink.jump.risk.RateLimiter;
+import com.xingyan.shortlink.jump.risk.RiskService;
 import com.xingyan.shortlink.jump.route.RouteRepository;
 import com.xingyan.shortlink.jump.target.Target;
 import com.xingyan.shortlink.jump.target.UrlLinkProvider;
@@ -34,9 +35,10 @@ public class Direct302Resolver extends JumpChain {
                              MeterRegistry registry,
                              UaClassifier uaClassifier,
                              UrlLinkProvider urlLinkProvider,
+                             RiskService risk,
                              @Value("${xsl.jump.ip-salt:local-dev-salt}") String ipSalt) {
         super(routes, accessCounter, rateLimiter, clickEvents, idGenerator, mapper, registry,
-                uaClassifier, urlLinkProvider, ipSalt);
+                uaClassifier, urlLinkProvider, risk, ipSalt);
     }
 
     @Override

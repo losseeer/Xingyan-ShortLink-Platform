@@ -9,6 +9,8 @@ import com.xingyan.shortlink.common.route.UaClassifier;
 import com.xingyan.shortlink.jump.event.ClickEventProducer;
 import com.xingyan.shortlink.jump.risk.ClientIdentity;
 import com.xingyan.shortlink.jump.risk.RateLimiter;
+import com.xingyan.shortlink.jump.risk.RiskScorer;
+import com.xingyan.shortlink.jump.risk.RiskService;
 import com.xingyan.shortlink.jump.route.RouteRepository;
 import com.xingyan.shortlink.jump.target.IntermediatePage;
 import com.xingyan.shortlink.jump.target.Target;
@@ -39,9 +41,6 @@ import java.util.UUID;
  */
 abstract class JumpChain implements JumpResolver {
 
-    /** DESIGN 5.3 第 3 层给"超频"定的贡献分；评分层交付前，这是 risk_score 唯一的非 0 来源。 */
-    static final int RISK_OVER_FREQUENCY = 25;
-
     private final RouteRepository routes;
     private final AccessCounter accessCounter;
     private final RateLimiter rateLimiter;
@@ -51,6 +50,7 @@ abstract class JumpChain implements JumpResolver {
     private final MeterRegistry registry;
     private final UaClassifier uaClassifier;
     private final UrlLinkProvider urlLinkProvider;
+    private final RiskService risk;
     private final String ipSalt;
 
     protected JumpChain(RouteRepository routes,
@@ -62,6 +62,7 @@ abstract class JumpChain implements JumpResolver {
                         MeterRegistry registry,
                         UaClassifier uaClassifier,
                         UrlLinkProvider urlLinkProvider,
+                        RiskService risk,
                         String ipSalt) {
         this.routes = routes;
         this.accessCounter = accessCounter;
@@ -72,6 +73,7 @@ abstract class JumpChain implements JumpResolver {
         this.registry = registry;
         this.uaClassifier = uaClassifier;
         this.urlLinkProvider = urlLinkProvider;
+        this.risk = risk;
         this.ipSalt = ipSalt;
     }
 
@@ -92,13 +94,17 @@ abstract class JumpChain implements JumpResolver {
             return count(JumpDecision.of(HttpStatus.GONE, "短链已过期"));
         }
 
-        String ipHash = ClientIdentity.hash(ipSalt, ClientIdentity.ip(request));
+        String ip = ClientIdentity.ip(request);
+        String ipHash = ClientIdentity.hash(ipSalt, ip);
+        String userAgent = header(request, "User-Agent");
+        // 分类在这里做一次并传下去：跳转路径是被测出的瓶颈，不在每个分支各扫一遍 UA。
+        UaClassifier.Profile profile = uaClassifier.classify(userAgent);
         RateLimiter.Decision limited = rateLimiter.check(code, ipHash, rc.rateLimitPerMinute());
         if (!limited.allowed()) {
             // 被拦的点击没有跳转目标，也就没有 URL 上的 xy_click_id —— click_id 留空串而不是造一个：
             // 对账时"查不到订单"和"这一击压根没落到落地页"必须是两件事（区分方式见 DESIGN 4.2 注释）
-            publish(buildEvent(code, rc, "", String.valueOf(idGenerator.nextId()), ipHash, request,
-                    uaClassifier.classify(header(request, "User-Agent")), RISK_OVER_FREQUENCY));
+            publish(buildEvent(code, rc, "", String.valueOf(idGenerator.nextId()), ipHash, request, profile,
+                    risk.evaluate(userAgent, header(request, "Referer"), ip, true)));
             return count(JumpDecision.rateLimited("访问过于频繁，请稍后再试", limited.retryAfterSeconds()));
         }
 
@@ -106,14 +112,16 @@ abstract class JumpChain implements JumpResolver {
             return count(JumpDecision.of(HttpStatus.GONE, "短链访问次数已达上限"));
         }
 
-        UaClassifier.Profile profile = uaClassifier.classify(header(request, "User-Agent"));
         Target target = chooseTarget(rc, profile);
         Map<String, String> attrs = attribution(rc, request);
         AttributionParamMerger.Result merged =
                 AttributionParamMerger.merge(target.landingForAttribution(), attrs, idGenerator);
         String urlLink = target.kind() == TargetKind.WX_URLLINK
                 ? urlLinkProvider.create(target.path(), merged.url()) : null;
-        publish(buildEvent(code, rc, merged.clickId(), merged.traceId(), ipHash, request, profile, 0));
+        // M4-04：评分在"这次点击去哪儿"全部决定完之后才做，且它的结果只进事件、不进响应——
+        // 本期只标记不处置（DESIGN 5.3），这条顺序本身就是"评分改不了跳转结果"的实现证据（验收另有断言）。
+        publish(buildEvent(code, rc, merged.clickId(), merged.traceId(), ipHash, request, profile,
+                risk.evaluate(userAgent, header(request, "Referer"), ip, false)));
         return count(deliver(target, merged.url(), urlLink));
     }
 
@@ -151,7 +159,7 @@ abstract class JumpChain implements JumpResolver {
     }
 
     private ClickEvent buildEvent(String code, RouteConfig rc, String clickId, String traceId, String ipHash,
-                                  HttpServletRequest request, UaClassifier.Profile profile, int riskScore) {
+                                  HttpServletRequest request, UaClassifier.Profile profile, RiskScorer.Outcome outcome) {
         ClickEvent ev = new ClickEvent();
         ev.setEventId(UUID.randomUUID().toString());
         ev.setShortCode(code);
@@ -173,10 +181,13 @@ abstract class JumpChain implements JumpResolver {
         ev.setPromoterId(nullToEmpty(rc.promoterId()));
         ev.setTraceId(traceId);
         ev.setUtmParams(utmParams(request));
-        ev.setRiskScore(riskScore);
-        // M4-02：判定依据的版本先落库（M4-04 起它会并上规则快照的版本，成为 risk_flags/is_bot 的证据链）。
-        // 没有这一列，"改了特征表"在数据上和"没改"长得一模一样——那 M4-05 的热更新就无从验证。
-        ev.setFeatureVersion("ua-" + uaClassifier.fingerprint());
+        ev.setRiskScore(outcome.score());
+        // M4-02/04：位与分数一起写（位是事实、分数只是加总，分类一律读位——DESIGN 6.4）。
+        // feature_version 带"特征表 + 规则快照"两段版本：没有它，"改过规则"在数据上和没改一样，
+        // M4-05 的热更新与 M4-08 的"关一条规则那一位必须归零"都要靠这列自证。
+        ev.setRiskFlags(outcome.flags());
+        ev.setIsBot(outcome.bot() ? 1 : 0);
+        ev.setFeatureVersion("ua-" + uaClassifier.fingerprint() + "+rs-" + outcome.snapshotVersion());
         ev.setTenantId(rc.tenantId());
         return ev;
     }

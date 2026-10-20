@@ -37,4 +37,11 @@ public class JumpConfig {
         // 配错要在这里炸掉让服务起不来，而不是上线后一条路由规则静默不命中
         return new UaClassifier(props.containers(), props.devices());
     }
+
+    /** 行为评分的阈值（DESIGN 5.3 第 3 层的 40 分）。规则本身在 xsl_base.risk_rule 里，不在这里。 */
+    @Bean
+    com.xingyan.shortlink.jump.risk.RiskScorer riskScorer(
+            @org.springframework.beans.factory.annotation.Value("${xsl.jump.risk.is-bot-threshold:40}") int isBotThreshold) {
+        return new com.xingyan.shortlink.jump.risk.RiskScorer(isBotThreshold);
+    }
 }

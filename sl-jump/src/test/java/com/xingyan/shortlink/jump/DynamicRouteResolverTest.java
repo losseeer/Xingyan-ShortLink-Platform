@@ -70,11 +70,14 @@ class DynamicRouteResolverTest {
                 List.of(new UaFeature("ios", List.of("iphone")),
                         new UaFeature("android", List.of("android")),
                         new UaFeature("desktop", List.of("windows nt", "macintosh"))));
+        io.micrometer.core.instrument.simple.SimpleMeterRegistry riskReg = new io.micrometer.core.instrument.simple.SimpleMeterRegistry();
         resolver = new DynamicRouteResolver(routes, counter, rateLimiter,
                 new ClickEventProducer(kafka, new WalQueue("/tmp/xsl-jump-dyn-test-wal"), mapper,
                         new SimpleMeterRegistry(), "shortlink-click"),
                 new SnowflakeIdGenerator(), mapper, new SimpleMeterRegistry(), ua,
-                new MockUrlLinkProvider(), "test-salt", FIXED_NOON);
+                new MockUrlLinkProvider(),
+                com.xingyan.shortlink.jump.risk.RiskTestService.withDefaults(riskReg, "headlesschrome,curl/"),
+                "test-salt", FIXED_NOON);
     }
 
     private static RouteConfig rc(RouteRule... rules) {

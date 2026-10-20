@@ -64,6 +64,13 @@ xsl:
     # 配错会在启动时抛异常；tokens 才是 UA 里的实际串（"月度更新"在单机的等价物就是改这里）。
     # 顺序是语义：wechat 要先于 qq（微信 UA 里也可能带 QQ 系串），ios/android 要先于 desktop
     #（Android UA 含 "linux"、iPad UA 含 "like mac os x"）。
+    # 行为评分（M4-03/04，DESIGN 5.3 第 3 层）。规则本身在 xsl_base.risk_rule 里，这里只有两个开关：
+    # 读多频繁、多少分算 bot。为什么数据面要读字典库：不读就无从评分；但只读一份带 TTL 的内存快照，
+    # 跳转路径一个数据库往返都不加（与 M3-10 的选域同一取舍）。MySQL 挂时留用上一次的快照并计
+    # xsl_jump_risk_snapshot_total{result="stale"}，绝不出现"数据库一抖、bot 比例归零"。
+    risk:
+      refresh-seconds: ${XSL_RISK_REFRESH_SECONDS:30}
+      is-bot-threshold: ${XSL_RISK_IS_BOT_THRESHOLD:40}
     ua:
       containers:
         - key: wechat

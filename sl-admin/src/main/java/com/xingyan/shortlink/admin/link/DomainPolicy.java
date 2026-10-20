@@ -1,6 +1,5 @@
 package com.xingyan.shortlink.admin.link;
 
-import com.zaxxer.hikari.HikariConfig;
 import com.zaxxer.hikari.HikariDataSource;
 import io.micrometer.core.instrument.MeterRegistry;
 import jakarta.annotation.PreDestroy;
@@ -65,21 +64,8 @@ public class DomainPolicy {
             log.info("[domain] 选域池已关闭（XSL_DOMAIN_POOL=false），生效域固定为 {}", fallbackDomain);
             return;
         }
-        HikariConfig cfg = new HikariConfig();
-        cfg.setPoolName("xsl-base-db");
-        cfg.setJdbcUrl("jdbc:mysql://" + host + ":" + port + "/xsl_base"
-                + "?useSSL=false&allowPublicKeyRetrieval=true&serverTimezone=Asia/Shanghai"
-                + "&connectTimeout=2000&socketTimeout=3000");
-        cfg.setUsername(user);
-        cfg.setPassword(password);
-        cfg.setMaximumPoolSize(2);
-        cfg.setMinimumIdle(0);
-        // Hikari 等一条连接的默认上限是 30s。字典库一旦不可达，那会把"创建链接"这个请求整条拖住 30 秒
-        // ——比退回兜底域名糟得多，所以压到 1.5s：读不到就用上一次的值 + 计数，30s 后再试。
-        cfg.setConnectionTimeout(1500);
-        // 字典库暂时不可达不该让管理面起不来：连接失败留给第一次读时兜底
-        cfg.setInitializationFailTimeout(-1);
-        this.ds = new HikariDataSource(cfg);
+        // 连接配方（含"超时压到 1.5s"那条教训）见 XslBase；风险规则那边共用同一份。
+        this.ds = XslBase.open(host, port, user, password, "xsl-base-db");
         this.jdbc = new JdbcTemplate(ds);
     }
 

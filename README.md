@@ -129,6 +129,7 @@ echo '127.0.0.1 xy1.test xy2.test xy3.test mock.ticketsales.test' | sudo tee -a 
 | `scripts/accept-m3-05.sh` | **M3 出口标准的第二条**：铺一批形状已知的真点击（含一条极低配额的链接专门造出"被频控拦下"那一档），然后**五条只读接口的每个字段与脚本独立实现的 ClickHouse 直查逐个相等（0 容差，本轮共 69 个字段）**；边界段把护栏当被测对象（>8 天窗口 / from>to / 粒度不认识 / 租户非数字 / 短码带引号 / limit 越界都必须 400，空窗口必须是 0 而不是 500，别的租户看不到本轮的码）；交付面段钉静态件与缓存头，并逐条检查**页面绑定的字段路径真的在响应里**（借错接口那类失败只有这层网兜得住） |
 | `scripts/recon-attribution.sh` | **日常核对工具**（不是验收脚本，T+1 也用这个）：给一个 `campaign_id` 就报 ① 传输完整性差异、② 订单↔点击的可 join 命中率、聚合表偏差（只打印不判），按阈值给退出码、可直接接告警。窗口可给可不给（不给就按明细自推区间），阈值 `--max-diff`/`--min-join` 可调，`--keep-bad` 只报数不变红 |
 | `scripts/accept-m3-04.sh` | **M3 出口标准**：抓 302 上的真实 `xy_click_id` → 落明细 → 分钟关闭 → 回传 → 用它下单；① 差异 **0.00%** / ② 命中率 **100.00%**；订单幂等（重发不重复计入、`times_submitted` 可查）与坏输入 400 不留半行；**两组负向样本**——注入引用不存在 `click_id` 的订单必须报出恰好 3 条缺失，"只点击、不回传"那批必须报 100.00% 而不是 `n/a`；阈值旋钮调到不可能满足时必须变红（证明那个 PASS 不是写死的） |
+| `scripts/gen-risk-traffic.sh` | **M4-06 已知形态流量样本生成器**：六类形态（正常微信 / 桌面浏览器 / 无 Referer / headless / 超频 / 模拟 IDC 段）各投可控条数，`--seed` 决定 UA 变体、来源 IP 与实例轮转（一次 random 都没有），**同参数跑两次的 DIST 行逐字节相同**——M4-07/M4-08 那两条"逐类相等、0 容差"的断言靠这句才有意义。默认直连 8020/8022 自带 `X-Real-IP`（经 nginx 时来源 IP 全是入口地址，"同一个 IP"与"机房段"两类形态表达不出来），`--via nginx` 仍可用；`--cleanup <campaign>` 收夹具 |
 | `scripts/demo.sh` | 端到端演示（`make demo`） |
 
 ## 当前状态
@@ -179,6 +180,10 @@ M2 收口时留下的待办里，**归因回传（M3-03）、端到端归因对�
 （存档 `bench/reports/2026-10-20-1252-m4-05-ua-hot-reload.md`）。
 两条字典共用一条失效广播 `xsl:risk:evict`，载荷是常量 `reload`（语义定成"判定依据变了，去重读字典"，不带判别位）。
 运维入口：`GET/PUT /api/v1/risk/rules` 与 `GET/PUT /api/v1/ua/features`，都在管理面直连 8030，全局字典、不带 `X-Tenant-Id`、不对看板开放。
+**M4-06** 交出 `scripts/gen-risk-traffic.sh`：六类已知形态（正常微信／桌面浏览器／无 Referer／headless／超频／模拟 IDC 段）
+各投可控条数，UA 变体、来源 IP、实例轮转全部由 `--seed` 与序号算出来（一次 random 都没有），
+实测六类各 8 击落地 48/48、判定逐类分开（headless `bit1=8`、burst `bit0=5` 且 `uniq_ip=1`、其余四类 `flags=0`），
+**同参数连跑两次的 6 条 DIST 行 `diff` 无差异**——"逐类相等、0 容差"这条验收从这一刻起才有固定的分母。
 还欠的是**出数那一侧**：看板与回传的公式仍按 `risk_score >= 25` 读（M4-07 换），验收脚本 `accept-m4-08.sh` 也还没写。
 详见 [docs/iterations/ITER-M4.md](docs/iterations/ITER-M4.md)。
 

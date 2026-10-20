@@ -179,6 +179,10 @@ services:
       # 开关等于只在宿主机 java -jar 时才存在——那不算支持。
       XSL_JUMP_MODE: ${XSL_JUMP_MODE:-dynamic}
       XSL_JUMP_URLLINK_PROVIDER: ${XSL_JUMP_URLLINK_PROVIDER:-mock}
+      # 判定依据的两个旋钮同样要透传（M4-08 的负向组要把 is_bot 阈值压到 0 再复原，
+      # 不透传的话 application.yml 里那两个 ${XSL_...:默认} 只在宿主机 java -jar 时才生效）。
+      XSL_RISK_IS_BOT_THRESHOLD: ${XSL_RISK_IS_BOT_THRESHOLD:-40}
+      XSL_RISK_REFRESH_SECONDS: ${XSL_RISK_REFRESH_SECONDS:-30}
     ports: ["8020:8020"]  # 宿主端口仅供直连调试；对外入口是 nginx :80
     volumes:
       - ./data/jump-wal/jump-1:/app/data/wal
@@ -200,6 +204,10 @@ services:
       XSL_JUMP_WAL_DIR: /app/data/wal
       XSL_JUMP_MODE: ${XSL_JUMP_MODE:-dynamic}
       XSL_JUMP_URLLINK_PROVIDER: ${XSL_JUMP_URLLINK_PROVIDER:-mock}
+      # 判定依据的两个旋钮同样要透传（M4-08 的负向组要把 is_bot 阈值压到 0 再复原，
+      # 不透传的话 application.yml 里那两个 ${XSL_...:默认} 只在宿主机 java -jar 时才生效）。
+      XSL_RISK_IS_BOT_THRESHOLD: ${XSL_RISK_IS_BOT_THRESHOLD:-40}
+      XSL_RISK_REFRESH_SECONDS: ${XSL_RISK_REFRESH_SECONDS:-30}
     ports: ["8022:8020"]
     volumes:
       - ./data/jump-wal/jump-2:/app/data/wal

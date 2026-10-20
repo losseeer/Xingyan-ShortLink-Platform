@@ -27,6 +27,10 @@
 # 用法：
 #   bash scripts/gen-risk-traffic.sh --count 12 --seed 7
 #   bash scripts/gen-risk-traffic.sh --cleanup m4gen-1792470000-seed7
+#   --hits-out <file>：每击一行 class/序号/HTTP状态/来源IP。加上它是为了让 **event 级**的对账成为可能——
+#   每一击都带 utm_content=<类>-<序号>，落库后能按这个键把"脚本知道自己收到了什么响应"与
+#   "库里那一行的 risk_flags 到底置了哪几位"join 起来（accept-m4-08 的 0 容差就靠它，
+#   不然只能比"每类几颗"，比不出"这一颗被拦的那一击"）。
 set -uo pipefail
 source "$(dirname "$0")/lib-devenv.sh"
 
@@ -38,7 +42,7 @@ RCLI="$COMPOSE exec -T redis redis-cli"
 TENANT=1001
 CLASSES=(wechat desktop noreferer headless burst idc)   # bash 3.2 没有关联数组，一切按下标并行存
 
-COUNT=20; SEED=1; RATE_LIMIT=5; VIA=direct; CAMPAIGN=""; WAIT=90; DO_CLEANUP=""
+COUNT=20; SEED=1; RATE_LIMIT=5; VIA=direct; CAMPAIGN=""; WAIT=90; DO_CLEANUP=""; HITS_OUT=""
 while [[ $# -gt 0 ]]; do
   case "$1" in
     --count) COUNT=$2; shift 2;;
@@ -48,6 +52,7 @@ while [[ $# -gt 0 ]]; do
     --campaign) CAMPAIGN=$2; shift 2;;
     --wait) WAIT=$2; shift 2;;
     --cleanup) DO_CLEANUP=$2; shift 2;;
+    --hits-out) HITS_OUT=$2; shift 2;;
     *) echo "未知参数：$1"; exit 2;;
   esac
 done
@@ -143,18 +148,18 @@ make_link() { # make_link <class> <rate_limit> → short_code
   fi
 }
 
-send() { # send <short_code> <i> <ua> <referer|空> <ip> → HTTP 状态码
+send() { # send <short_code> <i> <ua> <referer|空> <ip> → HTTP 状态码（UTAG 由调用方设好）
   local code=$1 i=$2 ua=$3 ref=$4 ip=$5 st hdr=()
   [[ -n "$ref" ]] && hdr=(-H "Referer: $ref")
   if [[ "$VIA" == nginx ]]; then
     st=$(curl -s -o /dev/null -m 10 --resolve "$DOMAIN:$PORT:$IP" -H "User-Agent: $ua" \
-      ${hdr[@]+"${hdr[@]}"} -w '%{http_code}' "http://$DOMAIN:$PORT/s/$code")
+      ${hdr[@]+"${hdr[@]}"} -w '%{http_code}' "http://$DOMAIN:$PORT/s/$code?utm_content=$UTAG")
   else
     # 实例轮转由序号决定（i 的奇偶），所以"哪一击落到哪一台"也是可复现的
     local base=$J1
     (( i % 2 == 1 )) && base=$J2
     st=$(curl -s -o /dev/null -m 10 -H "User-Agent: $ua" -H "X-Real-IP: $ip" \
-      ${hdr[@]+"${hdr[@]}"} -w '%{http_code}' "$base/s/$code")
+      ${hdr[@]+"${hdr[@]}"} -w '%{http_code}' "$base/s/$code?utm_content=$UTAG")
   fi
   echo "$st"
 }
@@ -180,7 +185,9 @@ for ((j=0; j<${#CLASSES[@]}; j++)); do
       burst)     ua=$(ua_desktop $k);  ref='https://m.xingyan.com/';               ip=$BURST_IP;;
       idc)       ua=$(ua_wechat $k);   ref='https://mp.weixin.qq.com/s/xslsample'; ip=$(idc_ip $k);;
     esac
+    UTAG="${c}-${i}"
     st=$(send "${CODES[$j]}" "$i" "$ua" "$ref" "$ip")
+    [[ -n "$HITS_OUT" ]] && printf '%s\t%s\t%s\t%s\t%s\n' "$c" "$i" "$st" "$ip" "$UTAG" >> "$HITS_OUT"
     [[ "$st" == 429 ]] && BLOCKED=$((BLOCKED + 1))
     n=$((n + 1))
   done

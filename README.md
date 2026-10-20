@@ -130,6 +130,7 @@ echo '127.0.0.1 xy1.test xy2.test xy3.test mock.ticketsales.test' | sudo tee -a 
 | `scripts/recon-attribution.sh` | **日常核对工具**（不是验收脚本，T+1 也用这个）：给一个 `campaign_id` 就报 ① 传输完整性差异、② 订单↔点击的可 join 命中率、聚合表偏差（只打印不判），按阈值给退出码、可直接接告警。窗口可给可不给（不给就按明细自推区间），阈值 `--max-diff`/`--min-join` 可调，`--keep-bad` 只报数不变红 |
 | `scripts/accept-m3-04.sh` | **M3 出口标准**：抓 302 上的真实 `xy_click_id` → 落明细 → 分钟关闭 → 回传 → 用它下单；① 差异 **0.00%** / ② 命中率 **100.00%**；订单幂等（重发不重复计入、`times_submitted` 可查）与坏输入 400 不留半行；**两组负向样本**——注入引用不存在 `click_id` 的订单必须报出恰好 3 条缺失，"只点击、不回传"那批必须报 100.00% 而不是 `n/a`；阈值旋钮调到不可能满足时必须变红（证明那个 PASS 不是写死的） |
 | `scripts/gen-risk-traffic.sh` | **M4-06 已知形态流量样本生成器**：六类形态（正常微信 / 桌面浏览器 / 无 Referer / headless / 超频 / 模拟 IDC 段）各投可控条数，`--seed` 决定 UA 变体、来源 IP 与实例轮转（一次 random 都没有），**同参数跑两次的 DIST 行逐字节相同**——M4-07/M4-08 那两条"逐类相等、0 容差"的断言靠这句才有意义。默认直连 8020/8022 自带 `X-Real-IP`（经 nginx 时来源 IP 全是入口地址，"同一个 IP"与"机房段"两类形态表达不出来），`--via nginx` 仍可用；`--cleanup <campaign>` 收夹具 |
+| `scripts/accept-m4-08.sh` | **M4 出口标准**：八段 A–H 共 **34/34**。逐击 0 容差（判定由脚本独立实现，位语义与 CIDR 匹配各写一遍）、四条规则全关再投同一批形态（响应分布不变、位只剩 bit0）、两组负向能红能复原（`bit1`/`bit3` 跟着 `enabled` 翻、`ua_headless` 的分 20→40 让 `is_bot` 亮）、`XSL_RISK_IS_BOT_THRESHOLD=0` 重建 jump 验阈值、raw SQL 注入越界字典行验"跳过并计数"、八族指标全部读到、看板与台账同一个数 |
 | `scripts/demo.sh` | 端到端演示（`make demo`） |
 
 ## 当前状态

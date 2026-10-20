@@ -215,5 +215,13 @@ jump **启动那一刻**对 Redis 仍是硬依赖（运行期不受影响，M3-0
 **重叠是恢复机制而不是重复计数**，这也是我不接受"光调 lookback 不解决问题"那半句的依据。
 复跑还撞出旧验收自己的两处缺陷并修掉（`accept-m3-03` 的取数代价段拿 CH 的 `now()`（UTC）定窗，而 `click_time` 存的是点击侧墙上时钟；
 D 段与轮次赛跑，把"还没来得及推"当成"缺口"）：`accept-m3-03` **38/38**、`accept-m3-04` **78/78**、`accept-m4-08` **34/34**、`make verify` 201 测 0 失败。
-剩下五格（热路径 MySQL 超时与降级、有状态容器补 restart、端口收窄 + Redis 认证、outbox 死信复活、字典刷新不持锁做 IO）见
+**M5-02 已收口**：跳转热路径此前**一个超时都没配**，MySQL 一挂就是挂满 Hikari 默认的 30 秒，然后由 nginx 的 10 秒先斩成 504。
+现在三层各给预算——内层池（`sharding.yaml` 的 ds0/ds1）`connectionTimeoutMilliseconds=1000`、外层 Boot 池 `connection-timeout=1000`、
+驱动 `connectTimeout=2000/socketTimeout=1500`；只压内层是没用的，**连接池有内外两层**（外层借的是 ShardingSphere 的逻辑连接，默认 30s），这条是实测撞出来的。
+另一半是语义：`RouteRepository` 回源失败改成"按未命中处理"并计 `{level="error"}`，但**不写空值标记、也不进 L1**——
+缓存一个"查不到"会把 1 秒的数据库抖动升级成"这条活链接 5 分钟内一直 404"，那是把可用性故障升级成数据错误。
+实测（`scripts/drill-8-3.sh` 的 M 段，净增 4 条断言、M 段 12/12、全表 **40/40**）：停机期间冷码 **404／1.02s**（此前 504）、热码 195/195 仍 302、`sl:r:nx:` 保持为空、error 计数 4→5、MySQL 回 healthy 11s 后新建与冷码第一次就成功。
+没消解的那一半也照实写着：**冻结形态**（`docker pause`，TCP 还连着但不回包）连打 6 次仍量到 `10.0s、10.0s、1.02s、1.05s、1.04s、1.03s`——
+前两次那 10s 的尾巴归因到"字典刷新在 `synchronized` 里读库"（就是 M5-06），复跑要验的就是这条归因成不成立。
+剩下四格（有状态容器补 restart、端口收窄 + Redis 认证、outbox 死信复活、字典刷新不持锁做 IO）见
 `docs/DEVELOPMENT_PLAN.md` 二-E 与 `docs/iterations/ITER-M5.md`。

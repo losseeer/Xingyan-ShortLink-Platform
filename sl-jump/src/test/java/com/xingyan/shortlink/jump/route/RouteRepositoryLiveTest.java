@@ -105,6 +105,56 @@ class RouteRepositoryLiveTest {
         assertTrue(registry.get("xsl_jump_route_lookup_total").tag("level", "local").counter().count() >= 1.0);
     }
 
+    /**
+     * 回源报错的降级形态（M5-02，评审 F11）。用一个指向死端口的 JdbcTemplate 制造"DB 不可达"，
+     * 而不是把整个 compose 的 MySQL 停下来——同一份断言要能在 {@code make verify} 里重跑，
+     * 停机演练那条归 drill-8-3.sh（它测的是时间，这里测的是语义）。
+     *
+     * <p>三条都要成立才算修好：不抛穿（这一击是 404 而不是 500）、<b>不写空值标记</b>
+     * （写了就等于把 1 秒的故障缓存成 5 分钟的 404，而那条链接是活的）、<b>不进 L1</b>
+     * （进了就是 30 秒的 404，且这一层的 TTL 只有日志知道）。
+     */
+    @Test
+    void dbErrorDegradesToMissWithoutCachingAnything() {
+        String code = "m502err" + System.nanoTime() % 100000;
+        usedCodes.add(code);
+        redis.delete(List.of("sl:r:" + code, "sl:r:nx:" + code));
+
+        HikariConfig dead = new HikariConfig();
+        dead.setPoolName("xsl-dead-db");
+        dead.setJdbcUrl("jdbc:mysql://127.0.0.1:3399/xsl_00?useSSL=false&connectTimeout=300");
+        dead.setUsername("root");
+        dead.setPassword("unreachable-anyway");
+        dead.setConnectionTimeout(1200);
+        dead.setInitializationFailTimeout(-1);
+        SimpleMeterRegistry registry = new SimpleMeterRegistry();
+        ObjectMapper mapper = new ObjectMapper()
+                .registerModule(new JavaTimeModule())
+                .setPropertyNamingStrategy(PropertyNamingStrategies.SNAKE_CASE)
+                .disable(SerializationFeature.WRITE_DATES_AS_TIMESTAMPS);
+        HikariDataSource deadDs = new HikariDataSource(dead);
+        RouteRepository repository =
+                new RouteRepository(redis, new JdbcTemplate(deadDs), mapper, registry, 1000, 30);
+        try {
+            long started = System.nanoTime();
+            assertTrue(repository.find(code).isEmpty(), "回源失败这一击要给出结果，不能把异常抛穿成 500");
+            long millis = (System.nanoTime() - started) / 1_000_000;
+            assertTrue(millis < 30_000, "降级必须在秒级而不是 Hikari 默认的 30s，实际 " + millis + "ms");
+
+            assertEquals(1.0, registry.get("xsl_jump_route_lookup_total").tag("level", "error").counter().count(),
+                    "报错要留痕：没被计数的降级与「这条链接真的不存在」在指标上必须能分开");
+            org.junit.jupiter.api.Assertions.assertNull(
+                    redis.opsForValue().get("sl:r:nx:" + code),
+                    "一次数据库抖动不许写空值标记——那会把 1 秒的故障缓存成 5 分钟的 404");
+
+            repository.find(code);
+            assertEquals(2.0, registry.get("xsl_jump_route_lookup_total").tag("level", "error").counter().count(),
+                    "第二次仍然要打 DB：报错那次的「查不到」不是事实，不许进 L1");
+        } finally {
+            deadDs.close();
+        }
+    }
+
     @Test
     void unknownCodeSetsNullMarker() {
         RouteRepository repository = repo(new SimpleMeterRegistry());

@@ -67,6 +67,9 @@ lag() { docker exec xsl-kafka-1 /opt/kafka/bin/kafka-consumer-groups.sh --bootst
           --describe --group sl-consumer 2>/dev/null | awk '!/^GROUP/ && NF>=6 {s+=$6} END{print s+0}'; }
 health() { docker inspect -f '{{if .State.Health}}{{.State.Health.Status}}{{else}}none{{end}}' "$1" 2>/dev/null; }
 code_of() { curl -s -o /dev/null -m 20 -w '%{http_code}' "$@"; }
+code_time_of() { # → "<http_code> <秒>"：降级既要给"给了什么"也要给"多久给的"
+  curl -s -o /dev/null -m 40 -w '%{http_code} %{time_total}' "$@" | tr -d '\r'
+}
 wal_lines() { cat "$WAL_1"/click-event-*.log "$WAL_2"/click-event-*.log 2>/dev/null | wc -l | tr -d ' '; }
 
 create_link() { # create_link <campaign 后缀> <origin 路径> → short_code
@@ -330,7 +333,13 @@ CREATE_SECS=$(( $(date +%s) - CRE0 ))
 CREATE_BODY=$(cat /tmp/d83-create.$RUN.json 2>/dev/null || true)
 wait $TP
 MT_TOT=$(wc -l < /tmp/d83-M.log | tr -d ' '); MT=$(tally /tmp/d83-M.log 302); M5=$(tally /tmp/d83-M.log 5)
-COLD_DURING=$(code_of "${RESOLVE[@]}" "$ORIGIN/s/$CMCOLD")
+ERR_J1=$(metric "$J1" xsl_jump_route_lookup_total 'level="error"')
+ERR_J2=$(metric "$J2" xsl_jump_route_lookup_total 'level="error"')
+COLD_PROBE=$(code_time_of "${RESOLVE[@]}" "$ORIGIN/s/$CMCOLD")
+COLD_DURING=${COLD_PROBE%% *}; COLD_SECS=${COLD_PROBE##* }
+NX_DURING=$($RCLI GET "sl:r:nx:$CMCOLD" 2>/dev/null | tr -d '\r')
+ERR_J1A=$(metric "$J1" xsl_jump_route_lookup_total 'level="error"')
+ERR_J2A=$(metric "$J2" xsl_jump_route_lookup_total 'level="error"')
 check "M1 热码照常 302、零 5xx（数据面靠缓存活着）" "0" "$M5"
 truthy "M2 热码窗口内确有跳转" "$( [[ "$MT" -gt 0 ]] && echo 1 || echo 0 )" "302=$MT/$MT_TOT，分布 $(dist /tmp/d83-M.log)"
 truthy "M3 POST /links 失败得可见（非 2xx，且响应里没有 short_code）" \
@@ -345,7 +354,20 @@ else
   note "     同一处在上一次排练里耗满 30s 才由 curl 放弃 ⇒ 失败一定可见，但「熔断」这个词并不准确：没有熔断器，只有快慢不稳的超时（ITER-M3 §4）。"
 fi
 check "M4 MySQL 挂时 stats 仍可读（ClickHouse 独立）" "200, 200, 200, 200, 200" "$(stats_codes "$CM" "$TAG-M")"
-note "冷码在 MySQL 挂时返回 $COLD_DURING —— 8.3 那行的「表现」栏写的就是「缓存未命中失败」，这里把它量出来而不假装它还能跳"
+# ---- M5-02：热路径的超时与降级（这一组在修之前是红的：冷码 504、耗时看不到上限）----
+# 判 404 而不是判"非 5xx"：504 也是一种"给了结果"，但那是 nginx 替我们放弃的，不是数据面自己决定的。
+check "M7 冷码在 MySQL 挂时给 404（不是 500/504）" "404" "$COLD_DURING"
+truthy "M8 冷码在 2s 内给出结果（此前 Hikari 默认要等 30s）" \
+        "$( printf '%s' "$COLD_SECS" | awk '{print ($1<=2)?1:0}' )" "${COLD_SECS}s"
+truthy "M9 停机期间**没写空值标记**（写了就把 1 秒故障缓存成 5 分钟的 404）" \
+        "$( [[ -z "$NX_DURING" ]] && echo 1 || echo 0 )" "sl:r:nx:$CMCOLD = '${NX_DURING:-<空>}'"
+# 这一击只会被 nginx 发给**其中一个**实例，所以要的是两实例之和：按"两台都涨"判就成了测负载均衡。
+ERR_SUM_BEFORE=$(( $(as_int $ERR_J1) + $(as_int $ERR_J2) ))
+ERR_SUM_AFTER=$(( $(as_int $ERR_J1A) + $(as_int $ERR_J2A) ))
+truthy "M10 回源失败在指标上留痕（error 计数涨，降级不是静默的）" \
+        "$( [[ $ERR_SUM_AFTER -gt $ERR_SUM_BEFORE ]] && echo 1 || echo 0 )" \
+        "两实例合计 ${ERR_SUM_BEFORE}→${ERR_SUM_AFTER}（jump1 ${ERR_J1}→${ERR_J1A}、jump2 ${ERR_J2}→${ERR_J2A}）"
+note "冷码在 MySQL 挂时返回 $COLD_DURING（${COLD_SECS}s） —— 8.3 那行的「表现」栏写的就是「缓存未命中失败」，这里把它量出来而不假装它还能跳"
 UP=$(start_and_wait xsl-mysql-1 90); note "MySQL 回到 healthy：${UP}s"
 sleep 3
 AFTER=$(curl -s -m 30 -X POST "$ADMIN/api/v1/links" -H 'Content-Type: application/json' -H "X-Tenant-Id: $TENANT" \
@@ -356,10 +378,12 @@ NEWCODE=$(printf '%s' "$AFTER" | sed -n 's/.*"short_code":"\([A-Za-z0-9]*\)".*/\
 check "M5 恢复后创建链接重新成功" "yes" "$( [[ -n "$NEWCODE" ]] && echo yes || echo no )"
 COLD_AFTER=$(code_of "${RESOLVE[@]}" "$ORIGIN/s/$CMCOLD")
 check "M6 恢复后冷码也能跳（刚才那个 $COLD_DURING 确实是 MySQL 造成的，不是别的）" "302" "$COLD_AFTER"
-want "M 停期间 302/5xx/冷码" "$MT/$M5/$COLD_DURING"
+want "M 停期间 302/5xx/冷码" "$MT/$M5/$COLD_DURING(${COLD_SECS}s)"
+want "M 停机期间空值标记" "sl:r:nx:$CMCOLD=${NX_DURING:-<空>}"
+want "M error 计数增量" "jump1 $(( $(as_int $ERR_J1A) - $(as_int $ERR_J1) ))、jump2 $(( $(as_int $ERR_J2A) - $(as_int $ERR_J2) ))"
 want "M 创建失败耗时/返回" "${CREATE_SECS}s / http=$CREATE_HTTP"
 want "M mysql healthy" "${UP}s"
-row "M MySQL 挂 | 停 12s + 创建探测 ${CREATE_SECS}s | 热码 302=$MT、5xx=${M5}、POST /links http=${CREATE_HTTP} 且不回 short_code、冷码=$COLD_DURING、stats 五条 200 | healthy ${UP}s | 恢复后新建成功、冷码重新 $COLD_AFTER"
+row "M MySQL 挂 | 停 12s + 创建探测 ${CREATE_SECS}s | 热码 302=$MT、5xx=${M5}、POST /links http=${CREATE_HTTP} 且不回 short_code、冷码=$COLD_DURING(${COLD_SECS}s)、stats 五条 200、空值标记=${NX_DURING:-无} | healthy ${UP}s | 恢复后新建成功、冷码重新 $COLD_AFTER"
 fi
 
 # ================================================================ B 数据丢失

@@ -15,6 +15,11 @@ spring:
   datasource:
     driver-class-name: org.apache.shardingsphere.driver.ShardingSphereDriver
     url: jdbc:shardingsphere:classpath:sharding.yaml?placeholder-type=environment
+    # M5-02：这一层是**外层逻辑池**，下面 sharding.yaml 的 ds0/ds1 是内层物理池。
+    # 只压内层是不够的——MySQL 被冻住（TCP 还连着但不回包）时，实测一次回源要等"外层借连接 + 内层借连接
+    # + 驱动 socketTimeout"三段，加起来能把跳转拖到 nginx 的 10s 上限（504）。外层默认是 30s。
+    hikari:
+      connection-timeout: ${XSL_JUMP_DB_BORROW_TIMEOUT_MS:1000}
   jackson:
     property-naming-strategy: SNAKE_CASE
   kafka:

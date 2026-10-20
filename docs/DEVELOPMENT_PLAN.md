@@ -1,4 +1,4 @@
-# 开发计划（基于 DESIGN.md v2.20.0）
+# 开发计划（基于 DESIGN.md v2.21.0）
 
 **节奏假设**：业余时间 10-15h/周；M1 ≈ 3 周。任务粒度 = 一次可提交的完整闭环（代码 + 测试 + 可执行验收命令）。
 **总原则**：每个任务的验收动作必须是"跑一条命令/脚本看结果"，不接受"看起来对了"；压测与演练输出即时存档 `bench/`（1.3 口径凭证）。
@@ -244,7 +244,7 @@ H 段看板接口与宣发平台台账同一个数。存档 `bench/reports/2026-
 |---|---|---|---|---|---|
 | M5-00 | 评审存档 + 契约先行 | 上面那份核验文件；DESIGN 回写：6.3-3 的回传窗口口径、8.3 三行（MySQL 热路径 / 应用容器崩溃 / restart 覆盖范围）、9.4 与 673 那句「仅监听 localhost」（现在不成立）、8.5 加"没有采集器"这句实话 | 每条 claim 都有"我看到的行号"或标"未核验"；文档先于代码 | 评审 | 0.5 天 |
 | M5-01 ✅ | 归因回传窗口无缝（F1） | `lookback-minutes` 默认 `3 → 6`（compose 与 yml **同时**改），下限写进 `effectiveLookback()` = 间隔分钟 + 1，配小了自动抬并在启动日志留一行「回看下限」；失败轮仍由「内容寻址 `batch_id` + 按桶覆盖 + 幂等吸收」天然重推——**回看窗口本身就是恢复机制**，这是本报告与我 disagree 的那一条 | 做到的是：`scripts/accept-m5-01.sh` 把 consumer 配成**故意违反下限**的形状（间隔 2min / 回看 1），6 分钟连续流量跨 ≥3 轮真定时推送，基准取 CH 里「有点击的分钟」而不是脚本记账——**先红（6 个分钟只收到 3 个）后绿（6/6，重叠 8 次投递覆盖 6 个分钟，逐分钟 pv 全等，11/11）**；生产配置那一半由 `AttributionPushWindowTest` 4/4 补。旧验收复跑：`accept-m3-03` 首跑红在 F 段（脚本自己拿 CH 的 `now()` 定窗，两把时钟差 8 小时），把窗口锚到本轮种下的分钟之后 **38/38**；`accept-m3-04` 结果见 ITER-M5 §3 | M5-00 | 0.5 天 → 实际 1 天（多出的一天花在「验收必须跑真实轮次」的等待与两处脚本自身缺陷上） |
-| M5-02 | 热路径 MySQL 超时与降级（F11） | 两份 `sharding.yaml` 的 URL 补 `connectTimeout/socketTimeout`（照抄字典池实测过的 2000/3000）+ Hikari `connectionTimeout`；`RouteRepository.load` 的 `queryForList` 包降级（DB 不可达 → 按 miss 处理并计数，不抛穿成 500） | 停 MySQL + Redis：jump 必须**在 1s 内**给出降级结果而非挂 30s；DESIGN 8.3 的 MySQL 行按实测重写 | M5-00 | 0.5 天 |
+| M5-02 ✅ | 热路径 MySQL 超时与降级（F11） | **三层**都给预算：内层池 `connectionTimeoutMilliseconds=1000`（`sharding.yaml`）、外层 Boot 池 `spring.datasource.hikari.connection-timeout=1000`、驱动 `connectTimeout=2000/socketTimeout=1500`；`RouteRepository` 回源失败改判"未命中"并计 `{level="error"}`，且**不写空值标记、不进 L1**；管理面按侧放宽到 3000/2000/10000 | 停 MySQL：冷码 **404／1.02s**（此前 504——挂满 Hikari 默认 30s 被 nginx 10s 先斩），热码 195/195 仍 302，`sl:r:nx:` 保持为空，error 计数 4→5，恢复 11s 后新建与冷码第一次就成功——`scripts/drill-8-3.sh` M 段 **12/12**、全表 **40/40**；DESIGN 8.3 的 MySQL 行按实测重写，并补两条只有跑过才看得见的事实（池子有内外两层；`docker network disconnect` 会弄丢 compose 服务别名） | M5-00 | 0.5 天 → 实际 1 天（一半花在"只压内层没用"的两层池上，一半花在把自己弄红的那次手法纠错） |
 | M5-03 | 有状态容器补 restart（F15） | mysql/redis/kafka/clickhouse/nginx 补 `restart: unless-stopped`（`always` 与 `unless-stopped` 的差别要写进注释：`docker stop` 是人为意图，不该被覆盖——ITER-M3 §4 那条实测） | `docker restart` 一个数据库容器后全栈自行恢复，`make up` 不再是隐式的修复手段 | M5-00 | 0.2 天 |
 | M5-04 | 暴露面收窄 + Redis 认证（F6/F9） | 数据面/内部端口发布改绑 `127.0.0.1:`（3307/6380/9094/8123/9000/8020/8022/8030/8040/8050/8110），**80/443/8081 保持对外**（那是入口，不是内部端口）；Redis `requirepass`，口令走 `.env` 不落明文；DESIGN 673 那句随之变成真话 | 新增**负向断言**（本项目第一条安全类断言）：从宿主非回环地址连这些端口必须失败；`accept-*` 全套重跑（20+ 脚本都 source `lib-devenv.sh`，波及面在这里） | M5-00 | 1 天 |
 | M5-05 | outbox 死信可复活（F3） | relay 与 `/internal/outbox/replay` 支持显式 `includeDead`；`make outbox-resurrect`；重放仍走 version 条件写，安全性由 M3-02 那条"重放整张 outbox 安全"背书 | 手工置若干行 `status=2` → resurrect → 断言收敛且 `link_route` 不回退旧值 | M5-00 | 0.5 天 |

@@ -108,8 +108,23 @@ PYWAIT
   echo "$remain"
 }
 set_push() { # set_push <enabled> <lookback>：改环境变量重启 consumer（顺带证明 compose 真的透传）
-  XSL_PUSH_ENABLED=$1 XSL_PUSH_LOOKBACK=$2 $COMPOSE up -d --wait consumer >/dev/null 2>&1
-  docker exec xsl-consumer-1 printenv XSL_PUSH_ENABLED 2>/dev/null
+  # 这一手会让 consumer 停机十几秒，而**它没回来时后面每一条断言读到的都是 0**——
+  # 2026-10-20 那次契约回归就是在这里红了 36 条：compose 的 stdout 被丢掉、printenv 拿到空串，
+  # 脚本却继续往下跑，把一次环境故障写成了一堆产品回归。所以现在：不吞输出、轮询等到容器真回来，
+  # 等不到就当场停下（一条清楚的红色 FATAL，胜过三十五条假的红色）。
+  XSL_PUSH_ENABLED=$1 XSL_PUSH_LOOKBACK=$2 $COMPOSE up -d --wait consumer > /tmp/m304-push-up.log 2>&1
+  local got="" i
+  for i in 1 2 3 4 5 6 7 8; do
+    got=$(docker exec xsl-consumer-1 printenv XSL_PUSH_ENABLED 2>/dev/null | tr -d '\r')
+    [[ -n "$got" ]] && break
+    sleep 5
+  done
+  if [[ -z "$got" ]]; then
+    echo "FATAL set_push($1) 之后 consumer 没有回来（compose 输出见下）——继续跑只会读回一片 0 行" >&2
+    tail -6 /tmp/m304-push-up.log >&2
+    exit 1
+  fi
+  echo "$got"
 }
 
 cleanup() {

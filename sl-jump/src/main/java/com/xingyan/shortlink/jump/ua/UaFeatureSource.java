@@ -20,6 +20,7 @@ import java.util.ArrayList;
 import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
 import java.util.List;
+import java.util.concurrent.locks.ReentrantLock;
 import java.util.Locale;
 import java.util.Map;
 import java.util.Set;
@@ -59,6 +60,8 @@ public class UaFeatureSource {
     private volatile UaClassifier current;
     private volatile long nextLoadAt;
 
+    private final ReentrantLock refreshLock = new ReentrantLock();
+
     @Autowired
     public UaFeatureSource(@Value("${XSL_MYSQL_HOST:127.0.0.1}") String host,
                            @Value("${XSL_MYSQL_PORT:3307}") int port,
@@ -83,6 +86,9 @@ public class UaFeatureSource {
         cfg.setInitializationFailTimeout(-1);
         this.ds = new HikariDataSource(cfg);
         this.jdbc = new JdbcTemplate(ds);
+        // contended 这一位在构造时就注册（值为 0 也要在 /actuator/prometheus 上读得到）：
+        // 惰性注册会让"从没发生过"与"根本没埋点"长得一模一样，而 DESIGN 8.5 那条规矩要的是前者可分辨。
+        registry.counter("xsl_jump_ua_snapshot_total", "result", "contended");
     }
 
     /** 测试用：给一个现成的 JdbcTemplate，跳过连接参数那一套；初值仍是 yml 那份。 */
@@ -117,7 +123,35 @@ public class UaFeatureSource {
         nextLoadAt = 0L;
     }
 
-    private synchronized UaClassifier reload() {
+    /**
+     * 刷新只用一把**可跳过的锁**，不再把整个方法同步掉（M5-06，评审 F12）。
+     *
+     * <p>原来的 synchronized reload() 意味着：TTL 到点那一次（或收到广播那一次），
+     * <b>有一个请求线程替全实例去查库，其余请求线程排在监视器上等它</b>。库正常时看不出来（几毫秒），
+     * 库一慢就是一次全实例的延迟尖刺——本机把 MySQL 冻住实测，20 个并发请求会整批拖到驱动的
+     * socketTimeout 那一档，而其中 19 个根本不需要等新快照。
+     * <p>语义保持不变：读时刷新 + 广播加速，只是刷新的代价改由<b>抢到锁的那一次请求</b>付，
+     * 别人宁可拿旧一分钟的规则继续判。观测位是 result="contended"：没有它，
+     * "跳过刷新"与"刷新得很快"在指标上长得一样。它和"读不到沿用上一份"(stale) 分开计——
+     * 后者是故障，前者是设计。
+     */
+
+    private UaClassifier reload() {
+        if (System.currentTimeMillis() < nextLoadAt) {
+            return current;
+        }
+        if (!refreshLock.tryLock()) {
+            registry.counter("xsl_jump_ua_snapshot_total", "result", "contended").increment();
+            return current;                        // 别人正在刷：旧快照够用，不在这里排队
+        }
+        try {
+            return doReload();
+        } finally {
+            refreshLock.unlock();
+        }
+    }
+
+    private synchronized UaClassifier doReload() {
         long now = System.currentTimeMillis();
         if (now < nextLoadAt) {
             return current;

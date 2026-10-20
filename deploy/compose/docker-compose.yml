@@ -12,6 +12,7 @@ x-app-env: &app-env
   XSL_MYSQL_PASSWORD: ${XSL_MYSQL_PASSWORD:?缺少 XSL_MYSQL_PASSWORD，请 cp deploy/compose/.env.example deploy/compose/.env}
   XSL_REDIS_HOST: redis
   XSL_REDIS_PORT: "6379"
+  XSL_REDIS_PASSWORD: ${XSL_REDIS_PASSWORD:?缺少 XSL_REDIS_PASSWORD，见 deploy/compose/.env.example}
   XSL_KAFKA_BOOTSTRAP: kafka:9092
   XSL_CH_URL: http://clickhouse:8123/
   XSL_CH_USER: xsl_app
@@ -33,7 +34,7 @@ services:
     restart: unless-stopped
     # 宿主机 Homebrew mysqld 占用 127.0.0.1:3306（IPv4 回环优先于 Docker 的 *:3306），
     # 故宿主侧走 3307；容器网络内其他服务仍用 mysql:3306。
-    ports: ["3307:3306"]
+    ports: ["127.0.0.1:3307:3306"]
     environment:
       MYSQL_ROOT_PASSWORD: ${XSL_MYSQL_PASSWORD:?缺少 XSL_MYSQL_PASSWORD，见 deploy/compose/.env.example}
     volumes:
@@ -52,8 +53,17 @@ services:
     restart: unless-stopped
     # 本机 Homebrew redis-server 占用 127.0.0.1:6379（与 mysqld 抢 3306 同类），
     # 宿主侧直连走 6380；容器网络内其他服务仍用 redis:6379。
-    ports: ["6380:6379"]
+    ports: ["127.0.0.1:6380:6379"]
     mem_limit: 512m
+    # M5-04：Redis 从"没有认证"改成"必须认证"。这把 key 在 DESIGN 9.4 里是租户 api_key → HMAC secret 的映射，
+    # 谁能连上谁就拿到了调管理面的全部权限——此前它是**免密且发布在 0.0.0.0** 的。
+    # 口令只进容器 env（和 MYSQL_ROOT_PASSWORD 同一个位置），命令行与宿主机 ps 里都不出现明文：
+    # redis-cli 自己会读 REDISCLI_AUTH，所以仓库里 20 多处 `docker exec … redis-cli` 一行都不用改，
+    # 健康检查也一样走这条路（这就是故意不写 -a 的原因：写 -a 就等于把口令放进 argv）。
+    environment:
+      XSL_REDIS_PASSWORD: ${XSL_REDIS_PASSWORD:?缺少 XSL_REDIS_PASSWORD，见 deploy/compose/.env.example（make devenv 会生成）}
+      REDISCLI_AUTH: ${XSL_REDIS_PASSWORD}
+    command: ["sh", "-c", 'exec redis-server --requirepass "$XSL_REDIS_PASSWORD"']
     volumes:
       - redis-data:/data
     healthcheck:
@@ -65,7 +75,7 @@ services:
   kafka:
     image: apache/kafka:3.8.1
     restart: unless-stopped
-    ports: ["9094:9094"]
+    ports: ["127.0.0.1:9094:9094"]
     mem_limit: 1g
     environment:
       KAFKA_NODE_ID: 1
@@ -112,7 +122,7 @@ services:
   clickhouse:
     image: clickhouse/clickhouse-server:24.8-alpine
     restart: unless-stopped
-    ports: ["8123:8123", "9000:9000"]
+    ports: ["127.0.0.1:8123:8123", "127.0.0.1:9000:9000"]
     mem_limit: 2g
     ulimits:
       nofile: { soft: 262144, hard: 262144 }
@@ -145,7 +155,7 @@ services:
       SERVER_PORT: "8010"  # Spring Boot 宽松绑定：env 优先于 yml 的 server.port
       XSL_ADMIN_HOST: admin
       XSL_ADMIN_PORT: "8030"
-    ports: ["8110:8010"]  # 宿主 8010 已被本机其他项目占用，故映射 8110
+    ports: ["127.0.0.1:8110:8010"]  # 宿主 8010 已被本机其他项目占用，故映射 8110
     depends_on:
       redis: {condition: service_healthy}
     healthcheck: &http-health
@@ -166,7 +176,7 @@ services:
       # （M2-33 那个 mode 假开关的同一课，见 ITER-M2 §4）。
       XSL_OUTBOX_SYNC: ${XSL_OUTBOX_SYNC:-true}
       XSL_OUTBOX_SYNC_INTERVAL: ${XSL_OUTBOX_SYNC_INTERVAL:-5000}
-    ports: ["8030:8030"]
+    ports: ["127.0.0.1:8030:8030"]
     depends_on:
       mysql: {condition: service_healthy}
       redis: {condition: service_healthy}
@@ -196,7 +206,7 @@ services:
       # 不透传的话 application.yml 里那两个 ${XSL_...:默认} 只在宿主机 java -jar 时才生效）。
       XSL_RISK_IS_BOT_THRESHOLD: ${XSL_RISK_IS_BOT_THRESHOLD:-40}
       XSL_RISK_REFRESH_SECONDS: ${XSL_RISK_REFRESH_SECONDS:-30}
-    ports: ["8020:8020"]  # 宿主端口仅供直连调试；对外入口是 nginx :80
+    ports: ["127.0.0.1:8020:8020"]  # 宿主端口仅供直连调试；对外入口是 nginx :80
     volumes:
       - ./data/jump-wal/jump-1:/app/data/wal
     # 依赖刻意不含 kafka：数据面在事件通道不可达时必须继续 302（走 WAL，DESIGN 8.3）。
@@ -221,7 +231,7 @@ services:
       # 不透传的话 application.yml 里那两个 ${XSL_...:默认} 只在宿主机 java -jar 时才生效）。
       XSL_RISK_IS_BOT_THRESHOLD: ${XSL_RISK_IS_BOT_THRESHOLD:-40}
       XSL_RISK_REFRESH_SECONDS: ${XSL_RISK_REFRESH_SECONDS:-30}
-    ports: ["8022:8020"]
+    ports: ["127.0.0.1:8022:8020"]
     volumes:
       - ./data/jump-wal/jump-2:/app/data/wal
     depends_on:
@@ -250,7 +260,7 @@ services:
       # 6 = 间隔 5 分钟 + 1（接缝下限，M5-01）。这里必须与 yml 同步改：compose 的值是注入的，
       # 只改 yml 默认值的话活体容器仍然看到 3，缺陷照旧——同一课记在 M2-33。
       XSL_PUSH_LOOKBACK: ${XSL_PUSH_LOOKBACK:-6}
-    ports: ["8040:8040"]
+    ports: ["127.0.0.1:8040:8040"]
     # 依赖 kafka-init「成功退出」而不只是 kafka「健康」：topic 不存在时 spring-kafka 容器
     # 启动即抛 ConfigException 并 crash-loop（Docker 重启后必现，本机实测 consumer Restarting）。
     # 一次性容器用 service_completed_successfully 表达，正好也把 --wait 的语义对齐成"已完成"。
@@ -275,7 +285,7 @@ services:
       SERVER_PORT: "8050"
       XSL_MOCK_PUSH_KEY: ${XSL_PUSH_API_KEY:-xy-key-push-mock-001}
       XSL_MOCK_TENANT: ${XSL_PUSH_TENANT_ID:-1001}
-    ports: ["8050:8050"]
+    ports: ["127.0.0.1:8050:8050"]
     depends_on:
       mysql: {condition: service_healthy}
     healthcheck:
@@ -286,6 +296,9 @@ services:
     restart: unless-stopped
     # 8081 = 主办方看板的静态站 + 同源反代（M3-06，conf.d/40-console.conf）。
     # 不并到 80：80 上 xy*.test 的 / 已经是数据面的裸短码入口，看板抢不到那个前缀。
+    # 全站唯一对外入口：80/443（短码）与 8081（看板）保持 0.0.0.0，其余端口一律只绑 127.0.0.1（M5-04）。
+    # 绑回环不是摆设：这台机器上跑着用户的其他容器与本机服务，而 3307/6380/9094/8123/9000/8030/8040/8050/8110
+    # 每一个都是"能读全部数据或能写管理面"的入口。
     ports: ["80:80", "443:443", "8081:8081"]
     volumes:
       - ./nginx/nginx.conf:/etc/nginx/nginx.conf:ro
@@ -317,7 +330,7 @@ services:
     image: prom/prometheus:v2.54.1
     restart: unless-stopped
     profiles: ["observability"]
-    ports: ["9090:9090"]
+    ports: ["127.0.0.1:9090:9090"]
     volumes:
       - ./observability/prometheus.yml:/etc/prometheus/prometheus.yml:ro
 
@@ -325,7 +338,7 @@ services:
     image: grafana/grafana:11.2.0
     restart: unless-stopped
     profiles: ["observability"]
-    ports: ["3000:3000"]
+    ports: ["127.0.0.1:3000:3000"]
     environment:
       GF_SECURITY_ADMIN_PASSWORD: ${GRAFANA_PASSWORD:?缺少 GRAFANA_PASSWORD，见 deploy/compose/.env.example}
 

@@ -8,6 +8,7 @@ import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import com.xingyan.shortlink.admin.support.RedisTest;
 import org.springframework.data.redis.connection.lettuce.LettuceConnectionFactory;
 import org.springframework.data.redis.core.StringRedisTemplate;
 import org.springframework.data.redis.listener.ChannelTopic;
@@ -46,7 +47,7 @@ class RouteCachePublisherLiveTest {
     @BeforeAll
     static void up() {
         assumeTrue(portOpen(6380));
-        factory = new LettuceConnectionFactory("127.0.0.1", 6380);
+        factory = RedisTest.local();
         factory.afterPropertiesSet();
         redis = new StringRedisTemplate(factory);
         redis.afterPropertiesSet();

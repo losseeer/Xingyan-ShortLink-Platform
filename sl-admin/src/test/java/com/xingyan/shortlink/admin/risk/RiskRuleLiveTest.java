@@ -7,6 +7,7 @@ import io.micrometer.core.instrument.simple.SimpleMeterRegistry;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import com.xingyan.shortlink.admin.support.RedisTest;
 import org.springframework.data.redis.connection.lettuce.LettuceConnectionFactory;
 import org.springframework.data.redis.core.StringRedisTemplate;
 import org.springframework.jdbc.core.JdbcTemplate;
@@ -43,7 +44,7 @@ class RiskRuleLiveTest {
                     "127.0.0.1", 3307, "root", password, "xsl-risk-rule-test");
             ds.setConnectionTimeout(4000);
             jdbc = new JdbcTemplate(ds);
-            LettuceConnectionFactory cf = new LettuceConnectionFactory("127.0.0.1", 6380);
+            LettuceConnectionFactory cf = RedisTest.local();
             cf.afterPropertiesSet();
             StringRedisTemplate redis = new StringRedisTemplate(cf);
             redis.afterPropertiesSet();

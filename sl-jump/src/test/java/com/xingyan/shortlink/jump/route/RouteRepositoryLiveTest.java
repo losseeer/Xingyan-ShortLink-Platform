@@ -12,6 +12,7 @@ import io.micrometer.core.instrument.simple.SimpleMeterRegistry;
 import org.junit.jupiter.api.AfterAll;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.Test;
+import com.xingyan.shortlink.jump.support.RedisTest;
 import org.springframework.data.redis.connection.lettuce.LettuceConnectionFactory;
 import org.springframework.data.redis.core.StringRedisTemplate;
 import org.springframework.jdbc.core.JdbcTemplate;
@@ -43,7 +44,7 @@ class RouteRepositoryLiveTest {
     @BeforeAll
     static void up() {
         assumeTrue(infraUp());
-        redisFactory = new LettuceConnectionFactory("127.0.0.1", 6380);
+        redisFactory = RedisTest.local();
         redisFactory.afterPropertiesSet();
         redis = new StringRedisTemplate(redisFactory);
         redis.afterPropertiesSet();

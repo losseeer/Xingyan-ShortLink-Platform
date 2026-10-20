@@ -2,6 +2,8 @@
 # 开发栈凭据装载（M1 收口后引入）：口令一律来自 deploy/compose/.env，仓库里不留明文。
 # 用法：脚本顶部 `source "$(dirname "$0")/lib-devenv.sh"`，之后可直接用
 #   $MYSQL_CLI（对 compose 里的 mysql 执行 SQL）与 $CH_CRED（curl -u 用的 xsl_app:口令）。
+# Redis 侧不需要新的 helper：redis-cli 会自动读容器 env 里的 REDISCLI_AUTH，所以既有的
+# `$COMPOSE exec -T redis redis-cli …` 与 `docker exec xsl-redis-1 redis-cli …` 直接就是带认证的写法（M5-04）。
 # .env 不入库；缺失或口令含特殊字符时直接终止并给出修复命令，避免带空口令打到别的库。
 set -uo pipefail
 
@@ -18,7 +20,7 @@ if [[ ! -f "$DEV_ENV" ]]; then
 fi
 set -a; . "$DEV_ENV"; set +a
 
-for pair in "XSL_MYSQL_PASSWORD=$XSL_MYSQL_PASSWORD" "XSL_CH_PASSWORD=$XSL_CH_PASSWORD"; do
+for pair in "XSL_MYSQL_PASSWORD=$XSL_MYSQL_PASSWORD" "XSL_REDIS_PASSWORD=$XSL_REDIS_PASSWORD" "XSL_CH_PASSWORD=$XSL_CH_PASSWORD"; do
   v=${pair#*=}
   [[ ${#v} -ge 8 ]] && [[ "$v" =~ ^[A-Za-z0-9._-]+$ ]] || {
     echo "${pair%%=} 未设置或含非法字符（允许 [A-Za-z0-9._-]，长度 ≥8）：$DEV_ENV"
@@ -37,3 +39,4 @@ MYSQL_EXEC="$COMPOSE exec -T -e MYSQL_PWD=$XSL_MYSQL_PASSWORD mysql mysql --defa
 MYSQL_CLI="$MYSQL_EXEC -uroot"
 CH_CRED="$XSL_CH_USER:$XSL_CH_PASSWORD"
 export MYSQL_PWD="$XSL_MYSQL_PASSWORD"
+export XSL_REDIS_PASSWORD    # 活体测试要拿它建 LettuceConnectionFactory（M5-04）

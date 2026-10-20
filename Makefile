@@ -13,15 +13,15 @@ MVN := mvn -q $(if $(SETTINGS),-s $(SETTINGS),)
 # compose 的 ${VAR:?} 插值、以及 mvn 起的活体测试（System.getenv）看到同一份值。
 DEVENV := deploy/compose/.env
 -include $(DEVENV)
-export XSL_MYSQL_PASSWORD XSL_CH_PASSWORD GRAFANA_PASSWORD
+export XSL_MYSQL_PASSWORD XSL_REDIS_PASSWORD XSL_CH_PASSWORD GRAFANA_PASSWORD
 
-.PHONY: print-java verify up down ps logs demo db-init ch-schema seed ch-init images nginx-reload devenv tls mysql-rotate web console-dist backup restore-verify
+.PHONY: print-java verify up down ps logs demo outbox-resurrect db-init ch-schema seed ch-init images nginx-reload devenv tls mysql-rotate web console-dist backup restore-verify
 
 # 首次使用：make devenv 生成随机口令（0600），或 cp .env.example .env 后手工填
 devenv:
-	@if [ -f $(DEVENV) ]; then echo "$(DEVENV) 已存在，不覆盖（要改口令请手工编辑，再 make mysql-rotate + make ch-init + make up）"; \
-	else umask 077; printf '# 本机开发栈凭据，不入库。字符集 [A-Za-z0-9._-]。\nXSL_MYSQL_PASSWORD=%s\nXSL_CH_PASSWORD=%s\nGRAFANA_PASSWORD=%s\n' \
-		"$$(openssl rand -hex 16)" "$$(openssl rand -hex 16)" "$$(openssl rand -hex 12)" > $(DEVENV); \
+	@if [ -f $(DEVENV) ]; then echo "$(DEVENV) 已存在，不覆盖（要改口令请手工编辑，再 make mysql-rotate + make ch-init + make up；Redis 口令改了要 make up 让容器重新拿到）"; \
+	else umask 077; printf '# 本机开发栈凭据，不入库。字符集 [A-Za-z0-9._-]。\nXSL_MYSQL_PASSWORD=%s\nXSL_REDIS_PASSWORD=%s\nXSL_CH_PASSWORD=%s\nGRAFANA_PASSWORD=%s\n' \
+		"$$(openssl rand -hex 16)" "$$(openssl rand -hex 16)" "$$(openssl rand -hex 16)" "$$(openssl rand -hex 12)" > $(DEVENV); \
 		echo "已生成 $(DEVENV)（随机口令，权限 0600）"; fi
 
 # 口令不出宿主机 shell：MySQL 容器自己就有 MYSQL_ROOT_PASSWORD（compose 注入），
@@ -117,6 +117,14 @@ demo:
 
 # 备份（DESIGN 8.3 第六行，M3-09）：mysqldump 三库 + ClickHouse BACKUP 两张表，落 deploy/backup/<ts>/。
 # 产物不入库（一次约 2G），也不装 cron——调度是运维的事，本仓库只保证一件事：文件真能读回来。
+# 死信复活（M5-05，DESIGN 8.4）：把 outbox 里 status=2 的行重新投一次补偿链路。
+# 为什么做成显式一条命令而不是让 relay 自动捞：死信存在本身就意味着"上次跑到这儿失败了"，
+# 自动捞会让一条坏 payload 每五秒重吃一遍批次额度——那正是置 2 要防的事。要捞必须由人点名。
+# 安全性由 version 条件写背书（见 DESIGN 8.4「重放整张 outbox 是安全的」那条性质）。
+outbox-resurrect:
+	@curl -s -m 120 -XPOST 'http://localhost:8030/internal/outbox/replay?includeDead=true' ; echo
+	@echo "上面 scanned_dead=这一轮捞了几条死信；applied/inserted/superseded 的路由表一侧照常推进；failed>0 说明这条事件还是跑不过"
+
 backup:
 	@bash scripts/backup.sh
 

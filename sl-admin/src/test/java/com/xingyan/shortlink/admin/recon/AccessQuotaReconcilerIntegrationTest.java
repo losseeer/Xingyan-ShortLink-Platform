@@ -7,6 +7,7 @@ import org.junit.jupiter.api.AfterAll;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.Test;
+import com.xingyan.shortlink.admin.support.RedisTest;
 import org.springframework.data.redis.connection.lettuce.LettuceConnectionFactory;
 import org.springframework.data.redis.core.StringRedisTemplate;
 import org.springframework.jdbc.core.JdbcTemplate;
@@ -38,7 +39,7 @@ class AccessQuotaReconcilerIntegrationTest {
     @BeforeAll
     static void up() {
         assumeTrue(portOpen(6380) && portOpen(3307));
-        redisFactory = new LettuceConnectionFactory("127.0.0.1", 6380);
+        redisFactory = RedisTest.local();
         redisFactory.afterPropertiesSet();
         redis = new StringRedisTemplate(redisFactory);
         redis.afterPropertiesSet();

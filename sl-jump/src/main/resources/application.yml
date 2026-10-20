@@ -8,6 +8,8 @@ spring:
     redis:
       host: ${XSL_REDIS_HOST:localhost}
       port: ${XSL_REDIS_PORT:6380}
+      # M5-04：Redis 里放的是租户 api_key → HMAC secret 的映射，免密等于免鉴权。
+      password: ${XSL_REDIS_PASSWORD:}
       # Lettuce 默认命令超时 60s、连接超时 10s：Redis 一挂，跳转就要在请求线程里等十几秒，
       # 8.3 的"降级"就变成"卡死"。压到 500ms——正常路径用不到，只有故障时才付出这一次等待。
       timeout: ${XSL_REDIS_TIMEOUT:500ms}

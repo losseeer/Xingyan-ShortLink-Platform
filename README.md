@@ -227,5 +227,10 @@ D 段与轮次赛跑，把"还没来得及推"当成"缺口"）：`accept-m3-03`
 现在 mysql/redis/kafka/clickhouse/nginx 与 observability 两个统一 `unless-stopped` 而不是 `always`：两者对"进程自己结束"都会自愈，差别只在人为停过之后守护进程重启时 `always` 会把它强行唤醒——演练、备份、轮换口令期间"它就是该停着"。
 这一格顺手更正了**一条被写进 DESIGN 的假实测**：8.3 那行一直记着"容器内 PID 1 被 `kill -9` 之后 19s 自动回 healthy"，而 **SIGKILL 打不进容器内的 PID 1**（namespaced init 只收它自己装了 handler 的信号，命令返回 0 却什么都没发生），当时的断言是"最终回到 healthy"——一个没死过的容器当然满足它。注入手法改成 SIGTERM 让 PID 1 自己退出，并把 **`RestartCount` 必须增加**写成断言（那才是"是 Docker 拉的、不是人 start 的"）；改完之后 19s 这个数恰好没变，但这次是真的。
 实测（`scripts/accept-m5-03.sh` **16/16**、`drill-8-3.sh` 的 J 段 **7/7**）：MySQL 自愈 `RestartCount 1→2`／5s 回来／11s healthy、自愈前后 11 张表行数逐张相等、建链第 1 次就成（`make up` 不再是隐式修复手段）、nginx 1s 回来且入口没留 502，外加一条负向断言：`docker stop` 掉的 Redis 25s 内**确实没**自己回来。真·SIGSEGV/OOM 那条路径仍未验证（本机无法安全注入），解除条件写在 ITER-M5 §6。
-剩下三格（端口收窄 + Redis 认证、outbox 死信复活、字典刷新不持锁做 IO）见
+**M5-04 已收口**：这一格改的不是功能，是**一句假话**——9.4 从 v2.0 起写着"单机以仅监听 localhost + compose 内部网络等价收敛"，而 compose 里 11 个宿主端口**一个都没绑回环**、Redis **免密**：同网段任何人 `redis-cli HGETALL sl:tenant:api` 就能拿走全部租户 api_key（那把 key 本身就是 HMAC secret）。它没被任何验收抓到，因为所有脚本都用 127.0.0.1，**从没有一条断言站在"攻击者"的位置看这些端口**。
+现在除入口（80/443/8081）之外的端口全部只绑 `127.0.0.1`；Redis 起 `--requirepass`，而口令只进容器 env：redis-cli 自己会读 `REDISCLI_AUTH`，所以仓库里 20 多处 redis-cli 调用、healthcheck、`make seed` **一行都不用改**，argv 里也不出现明文。
+新验收 `scripts/accept-m5-04.sh`（**13/13**）是本项目第一条**安全类负向断言**，形状是"负向 + 正向对照"两条腿：从宿主非回环地址 `10.210.66.7` 连那 11 个端口必须全部连不上（裸 socket 得 ConnectionRefused），而同一批端口从 `127.0.0.1` 必须全部可用（少了这条，"收窄成功"与"服务挂了"在断言上同形）；三个入口端口对 LAN 仍开放（最容易犯的错是把门一起关上）；无口令的 Redis 被拒、带口令读得到，建链 + 回源写回 + 经 nginx 跳转三条真实路径都通。
+全量回归（15 套 + 演练 + demo）：13 套一次通过；`accept-m1-10` 与 `accept-m3-05` 首轮各红 2 条，定性为**宿主饱和**（当时 load average 92–125，本机另有一个会话在跑重载任务）加上批次里前一支脚本刚重建过 consumer，单跑复验分别 **19/19** 与 **55/55**；`drill-8-3.sh` 全表 **41/41**、`make demo` 退出码 0。
+没做的另一半照实写在 9.4：组件之间**没有 TLS**、Redis 也**没有** `maxmemory-policy`（默认 noeviction，写满就报错而不是淘汰）。
+剩下两格（outbox 死信复活、字典刷新不持锁做 IO）见
 `docs/DEVELOPMENT_PLAN.md` 二-E 与 `docs/iterations/ITER-M5.md`。

@@ -9,6 +9,7 @@ import org.junit.jupiter.api.AfterAll;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.Test;
+import com.xingyan.shortlink.admin.support.RedisTest;
 import org.springframework.data.redis.connection.lettuce.LettuceConnectionFactory;
 import org.springframework.data.redis.core.StringRedisTemplate;
 import org.springframework.jdbc.core.JdbcTemplate;
@@ -46,7 +47,7 @@ class OutboxSyncServiceIntegrationTest {
     @BeforeAll
     static void up() {
         assumeTrue(portOpen(6380) && portOpen(3307));
-        redisFactory = new LettuceConnectionFactory("127.0.0.1", 6380);
+        redisFactory = RedisTest.local();
         redisFactory.afterPropertiesSet();
         redis = new StringRedisTemplate(redisFactory);
         redis.afterPropertiesSet();
@@ -242,6 +243,58 @@ class OutboxSyncServiceIntegrationTest {
         assertEquals(2, outboxStatus(code), "置 2 之后不该再被任何一方打开");
         assertTrue(jdbc.queryForList("SELECT id FROM outbox WHERE aggregate_id = ? AND status = 0", code).isEmpty(),
                 "失败终态不在待投递集合里");
+    }
+
+    /**
+     * 死信不是终点（M5-05，评审 F3）。上一条测试钉住了"置 2 之后没人再碰它"，
+     * 而这一条钉住它的另一半：<b>人想碰的时候必须碰得到</b>。
+     * 在此之前 {@code status=2} 是有指标、没动作的终态，运维只剩直接改库这条路——
+     * 而手工 {@code UPDATE link_route} 恰好绕过了整套 version 条件写。
+     *
+     * <p>三段都要成立，少一段这个开关就不值得存在：
+     * ① 常规补偿（含容器里那个定时任务）永远看不见死信——自动捞会让坏事件重新吃满批次额度；
+     * ② 带 {@code includeDead} 的定点补偿能把已经修好的 payload 投出去，并把行收到 {@code 1}
+     *    （只把路由表推进、状态却留在 2 的话，台账与指标就互相矛盾）；
+     * ③ 死信里那条"已经被更高版本取代"的事件重放之后<b>不许</b>把路由写回旧值——
+     *    这条性质在常规路径上已经验过，这里要的是它对死信同样成立，否则开关不敢用于生产。
+     */
+    @Test
+    void aDeadEventIsInvisibleToRelayButResurrectableOnDemand() {
+        String code = track();
+        putBrokenEvent(code);
+        awaitStatus(code, 2, 6);
+        assertEquals(2, outboxStatus(code), "前置：先让它真的成为死信");
+
+        // ① 把 payload 修好，但只跑常规补偿：这一行不许被打开
+        jdbc.update("UPDATE outbox SET payload_json = CAST(? AS JSON), retry_count = 0 WHERE aggregate_id = ?",
+                "{\"short_code\":\"" + code + "\",\"route_json\":" + routeJson(code, 7, "https://mock.ticketsales.test/resurrected") + "}",
+                code);
+        OutboxSyncService.Summary normal = service(10).syncOnce(code);
+        assertEquals(0, normal.scanned(), "常规补偿扫不到死信（这就是 includeDead 必须显式的原因）");
+        assertEquals(2, outboxStatus(code), "没点名就不许捞");
+        assertNull(routeRow(code), "没捞起来就不该有路由行");
+
+        // ② 点名捞：payload 已经是好的，这一趟要落库并把行收到 1
+        OutboxSyncService.Summary revived = service(10).syncOnce(code, true);
+        assertEquals(1, revived.scanned(), "includeDead=true 才把 status=2 一起扫");
+        assertEquals(1, revived.scannedDead(), "扫描出来的这一行原本的状态要报得出来（运维要知道自己捞了几条）");
+        assertEquals(1, revived.inserted(), "缺行那条路：补 insert，且一并补归属索引");
+        Map<String, Object> row = routeRow(code);
+        assertNotNull(row, "死信复活之后路由表要有这一行");
+        assertEquals(7L, ((Number) row.get("version")).longValue());
+        assertEquals(1, outboxStatus(code), "复活成功要收到 1——停在 2 的话台账与指标互相矛盾");
+        assertNotNull(redis.opsForValue().get("sl:r:" + code), "复活也要把缓存带上，否则第一次跳转白打一次 DB");
+
+        // ③ 已经比表里旧的那条死信：捞起来只能算 superseded，不许把 version 写回去
+        String older = track();
+        putRoute(older, 9, "https://mock.ticketsales.test/current");
+        jdbc.update("INSERT INTO outbox (aggregate_type, aggregate_id, tenant_id, event_type, payload_json, status, retry_count) "
+                        + "VALUES ('LINK', ?, ?, 'LINK_UPDATED', CAST(? AS JSON), 2, 10)", older, TENANT,
+                "{\"short_code\":\"" + older + "\",\"route_json\":" + routeJson(older, 8, "https://mock.ticketsales.test/SHOULD-NEVER-LAND") + "}");
+        OutboxSyncService.Summary guarded = service(10).syncOnce(older, true);
+        assertEquals(1, guarded.superseded(), "旧事件被更高版本取代，算投递完成而不是重写");
+        assertEquals(9L, ((Number) routeRow(older).get("version")).longValue(), "version 只能变新——对死信同样成立");
+        assertEquals(1, outboxStatus(older));
     }
 
     private static void sleepPastContainerRound() {

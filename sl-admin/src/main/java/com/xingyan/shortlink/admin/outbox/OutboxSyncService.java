@@ -40,11 +40,11 @@ public class OutboxSyncService {
     private static final Logger log = LoggerFactory.getLogger(OutboxSyncService.class);
 
     /** 一轮的落库结果；字段名与 {@code POST /internal/outbox/replay} 的响应一致，便于验收脚本直接断言。 */
-    public record Summary(int scanned, int applied, int inserted, int superseded, int failed,
+    public record Summary(int scanned, int scannedDead, int applied, int inserted, int superseded, int failed,
                           int backlog, long oldestAgeSeconds) {
     }
 
-    private record Event(long id, long tenantId, String code, String payloadJson, int retryCount) {
+    private record Event(long id, long tenantId, String code, String payloadJson, int retryCount, int status) {
     }
 
     /** 一份可写进缓存的路由快照：可能是这条事件带的，也可能是路由表里那份更高的。 */
@@ -54,7 +54,7 @@ public class OutboxSyncService {
     private enum Outcome {APPLIED, INSERTED, SUPERSEDED}
 
     private static final RowMapper<Event> EVENT_ROW =
-            (rs, i) -> new Event(rs.getLong(1), rs.getLong(2), rs.getString(3), rs.getString(4), rs.getInt(5));
+            (rs, i) -> new Event(rs.getLong(1), rs.getLong(2), rs.getString(3), rs.getString(4), rs.getInt(5), rs.getInt(6));
 
     private final JdbcTemplate jdbc;
     private final ObjectMapper mapper;
@@ -110,12 +110,30 @@ public class OutboxSyncService {
      * 排在队尾要等好几轮"（扫描按 id 升序，FIFO 是对的，但等不起的场景该给出口）。
      */
     public Summary syncOnce(String onlyCode) {
+        return syncOnce(onlyCode, false);
+    }
+
+    /**
+     * {@code includeDead=true} 才把 {@code status=2} 的死信一起扫（M5-05，评审 F3）。
+     *
+     * <p>置 2 的原意是"这条坏事件别再每五秒吃一遍整批额度"，但它顺手也把<b>唯一的人工补救入口</b>关掉了：
+     * relay 与定点补偿都只扫 0，指标上那个 {@code xsl_outbox_backlog{status="2"}} 有数、没动作，
+     * 于是运维只能直接改库——改库比跑一次重放危险得多（没人保证那次写走了 version 条件）。
+     * 现在这条路由变成显式的：定时任务永远是 false，只有人带着 {@code includeDead} 来才捞。
+     * 安全性由 M3-02 那条"重放整张 outbox 是安全的"背书：应用仍是 {@code UPDATE ... WHERE version<?}，
+     * 所以一条已经被更高版本取代的死信只会算 superseded，不会把 {@code link_route} 写回旧值。
+     */
+    public Summary syncOnce(String onlyCode, boolean includeDead) {
         String target = onlyCode == null ? null : onlyCode.trim();
+        // status=2 的行 retry_count 已经到顶；重放成功就置 1，失败由 markFailure 原样退回 2（不会变成"再试 10 次"）
+        String alive = includeDead ? "status IN (0, 2)" : "status = 0";
+        String cols = "id, tenant_id, aggregate_id, payload_json, retry_count, status";
         List<Event> events = target == null || target.isEmpty()
-                ? jdbc.query("SELECT id, tenant_id, aggregate_id, payload_json, retry_count FROM outbox "
-                        + "WHERE status = 0 ORDER BY id LIMIT " + batch, EVENT_ROW)
-                : jdbc.query("SELECT id, tenant_id, aggregate_id, payload_json, retry_count FROM outbox "
-                        + "WHERE status = 0 AND aggregate_id = ? ORDER BY id LIMIT " + batch, EVENT_ROW, target);
+                ? jdbc.query("SELECT " + cols + " FROM outbox WHERE " + alive
+                        + " ORDER BY id LIMIT " + batch, EVENT_ROW)
+                : jdbc.query("SELECT " + cols + " FROM outbox WHERE " + alive
+                        + " AND aggregate_id = ? ORDER BY id LIMIT " + batch, EVENT_ROW, target);
+        int scannedDead = includeDead ? (int) events.stream().filter(e -> e.status() == 2).count() : 0;
         int applied = 0;
         int inserted = 0;
         int superseded = 0;
@@ -140,7 +158,7 @@ public class OutboxSyncService {
         registry.counter("xsl_outbox_sync_total", "result", "inserted").increment(inserted);
         registry.counter("xsl_outbox_sync_total", "result", "superseded").increment(superseded);
         registry.counter("xsl_outbox_sync_total", "result", "failed").increment(failed);
-        return new Summary(events.size(), applied, inserted, superseded, failed, (int) pending, age);
+        return new Summary(events.size(), scannedDead, applied, inserted, superseded, failed, (int) pending, age);
     }
 
     /** 解析事件 → 条件写路由表 → 按权威值回写缓存并广播。抛出去的就是"这条还没补偿成功"，由调用方计入重试。 */
@@ -196,8 +214,10 @@ public class OutboxSyncService {
     }
 
     private void markDelivered(Event e) {
-        jdbc.update("UPDATE outbox SET status = 1 WHERE id = ? AND tenant_id = ? AND status = 0",
-                e.id(), e.tenantId());
+        // WHERE 里带**这一行被扫出来时的状态**而不是写死 0：死信（status=2）重放成功后也要能收到 1，
+        // 否则它永远停在 2、台账与指标互相矛盾（而"死信已被人工处理过"这件事就只剩日志里那一行）。
+        jdbc.update("UPDATE outbox SET status = 1 WHERE id = ? AND tenant_id = ? AND status = ?",
+                e.id(), e.tenantId(), e.status());
     }
 
     /** 失败留在 0 等下一轮；到上限就置 2 停掉自动重试——一条坏 payload 不该每五秒把整批的额度吃一遍。 */

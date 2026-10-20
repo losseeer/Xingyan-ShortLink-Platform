@@ -29,11 +29,19 @@ public class OutboxReplayController {
      * {@code ?short_code=xxx} 只补那一条链接（大批积压时不必等整批扫到）；不带参数就是整轮补偿，
      * 与定时任务做的是同一件事。
      */
+    /**
+     * {@code ?includeDead=true} 会把 {@code status=2} 的死信一起捞（M5-05）；不带就只做常规补偿。
+     * 默认关是刻意的：死信的存在本身就意味着"上一次跑到这儿失败了"，自动把它捞起来会让一条坏 payload
+     * 重新占满整批额度，而那正是置 2 要防的事。要捞必须由人点名。
+     */
     @PostMapping("/internal/outbox/replay")
-    public Map<String, Object> replay(@RequestParam(name = "short_code", required = false) String shortCode) {
-        OutboxSyncService.Summary s = syncService.syncOnce(shortCode);
+    public Map<String, Object> replay(@RequestParam(name = "short_code", required = false) String shortCode,
+                                      @RequestParam(name = "includeDead", defaultValue = "false") boolean includeDead) {
+        OutboxSyncService.Summary s = syncService.syncOnce(shortCode, includeDead);
         Map<String, Object> data = new LinkedHashMap<>();
         data.put("scanned", s.scanned());
+        data.put("scanned_dead", s.scannedDead());
+        data.put("include_dead", includeDead);
         data.put("applied", s.applied());
         data.put("inserted", s.inserted());
         data.put("superseded", s.superseded());

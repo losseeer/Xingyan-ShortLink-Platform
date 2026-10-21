@@ -1,4 +1,6 @@
-target/
+# Maven 构建目录，锚定到模块根：无锚定的 `target/` 会连 Java 包 com.xingyan.shortlink.jump.target
+# 一起忽略（sl-jump 的 6 个源文件因此从未入库），换台机器 clone 就构建失败。
+sl-*/target/
 *.class
 .idea/
 *.iml

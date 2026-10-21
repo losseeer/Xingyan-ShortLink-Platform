@@ -20,12 +20,8 @@ import java.util.List;
 import java.util.Map;
 
 /**
- * 假订单入口（DESIGN 附录 B，M3-04）。
- *
- * <p>这一跳<b>不鉴权</b>，是写下来的决定而不是漏掉：它扮演"购票页后端 → 平台"，两端都在 mock 侧，
- * 只往 {@code xsl_mock.mock_order} 里落归因字段，碰不到业务库；我们系统真正的对外契约只有 7.3 的
- * "归因回传"那一行（那边是 HMAC + 校验和 + 幂等，一样不少）。现在给它套一层假签名，
- * 只会多出一个没人验证、还让人误以为已解决的东西。
+ * mock 订单入口，不鉴权：两端均在 mock 侧，只写 xsl_mock.mock_order，触不到业务库。
+ * 平台真实的对外签名与幂等约束在归因回传侧落实。
  */
 @RestController
 @RequestMapping("/mock/orders")
@@ -53,7 +49,7 @@ public class MockOrderController {
         return ApiResponse.ok(data);
     }
 
-    /** 给端到端对账取数用（按订单号/活动/时间过滤，只读不鉴权的理由同上：这里面只有 mock 自己造的假订单）。 */
+    /** 只读列表，供端到端对账取数；支持按 campaign_id、click_id 与时间范围过滤。 */
     @GetMapping
     public Map<String, Object> list(@RequestParam(name = "campaign_id", required = false) String campaignId,
                                     @RequestParam(name = "click_id", required = false) String clickId,

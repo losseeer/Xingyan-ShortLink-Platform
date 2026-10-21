@@ -7,7 +7,7 @@ import java.util.Map;
 import java.util.UUID;
 
 /**
- * 管理面统一响应信封（DESIGN 7.2）：code=00000 成功，其余见 ErrorCode。
+ * 管理面统一响应信封：{@code code=00000} 成功，其余见 {@code ErrorCode}。
  */
 public final class ApiResponse {
 

@@ -17,8 +17,8 @@ import org.springframework.stereotype.Component;
 import java.nio.file.Path;
 
 /**
- * ClickEvent 投递（DESIGN 6.3）：异步 send，分区键 short_code，失败落 WAL 不阻塞跳转响应；
- * 定时重放 WAL（at-least-once，重复由 event_id + CH ReplacingMergeTree 幂等消化）。
+ * ClickEvent 投递：异步 send，分区键 {@code short_code}，失败落 WAL，不阻塞跳转响应。
+ * 定时重放 WAL，投递语义 at-least-once，重复由 {@code event_id} 与 ClickHouse ReplacingMergeTree 去重。
  */
 @Component
 public class ClickEventProducer {
@@ -76,7 +76,7 @@ public class ClickEventProducer {
                 }
             });
         } catch (Exception e) {
-            // send() 同步抛错（broker 元数据不可达/max.block 超时）
+            // send() 同步抛错：broker 元数据不可达或 max.block 超时
             if (isReplay) replayFailed.increment(); else toWal.increment();
             wal.append(json);
         }

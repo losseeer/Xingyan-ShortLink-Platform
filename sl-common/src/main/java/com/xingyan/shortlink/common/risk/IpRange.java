@@ -3,17 +3,13 @@ package com.xingyan.shortlink.common.risk;
 import java.util.Optional;
 
 /**
- * 一条 IPv4 CIDR（DESIGN 5.3 第 3 层 {@code idc_cidr} 的匹配单元，M4-03）。
+ * 一条 IPv4 CIDR，{@code idc_cidr} 规则的匹配单元。
  *
- * <p>个人项目不引 GeoIP/代理库（几十 MB 依赖 + 数据源合规问题），改由一份可配的 CIDR 表判
- * "这个来源像不像机房/代理出口"。本地能用的就是测试段与内网段，所以这条能力的<b>真实价值
- * 在于它是可配的</b>，而不是在于本机样本能判准——验收里也照这个口径断言（改表 → 判定跟着变）。
- *
- * <p>非 IPv4（含 IPv6）一律不匹配：宁可少判一个 bot，也不要把解析失败当成命中。
+ * <p>只匹配 IPv4：IPv6 与解析失败的地址一律判为不匹配。
  */
 public record IpRange(int network, int maskBits) {
 
-    /** 解析 {@code a.b.c.d[/len]}；len 省略时按 /32。非法串返回 empty，由调用方计数并跳过。 */
+    /** 解析 {@code a.b.c.d[/len]}，len 省略时按 /32；非法串返回 empty，由调用方计数并跳过。 */
     public static Optional<IpRange> parse(String text) {
         if (text == null) {
             return Optional.empty();

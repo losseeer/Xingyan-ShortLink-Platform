@@ -27,19 +27,14 @@ import java.util.Map;
 import java.util.Set;
 
 /**
- * UA 特征表的行式真源（DESIGN 6.2，M4-05）。
+ * UA 特征表的行式真源。校验写在写入侧：特征可在运行时改、不依赖重启，启动校验覆盖不到；
+ * 读侧（{@code UaFeatureSource}）遇到认不出的 key 只跳过并计数，是第二道保险。
  *
- * <p><b>这一格把"配错就起不来"搬到了"配错就存不进"</b>。M2-32 那句约束依赖一个前提：特征是随进程
- * 启动读进来的，所以启动时机覆盖了全部配置。特征迁进表以后一天里可以改十次、一次都不重启，
- * 启动校验覆盖不到这些变更——护栏必须写在写上，否则一条 {@code feature_key=instgrma} 的拼写错误
- * 造成的症状是"微信/抖音流量一起变成 unknown"，而它在接口上是全绿的。
- * 读侧（{@code UaFeatureSource}）遇到认不出的 key 只会跳过并计数，那是第二道保险，不是替代。
+ * 整体替换（PUT）与路由规则、评分规则同语义：一次请求提交全量目标行，未提交的删除。
+ * 但不允许清空某个维度：空表会让所有流量判 unknown。
  *
- * <p>整体替换（PUT）与路由规则、评分规则同语义：一次请求描述"以后应该是哪几行"，没提交的就是删掉。
- * 但<b>不允许把一个维度清空</b>——空表等于所有流量判 unknown，那与"这条链接没规则"不是同一种落空。
- *
- * <p>失效广播复用评分那条 {@code xsl:risk:evict}：它的语义是"判定依据变了，去重读字典"，
- * 两张表都属于它，载荷不带判别位（DESIGN 6.2 的 M4-05 那条写了为什么不判别）。
+ * 失效广播复用评分的 {@code xsl:risk:evict}（语义是"判定依据变了，去重读字典"，两张表都适用），
+ * 载荷不带判别位。
  */
 @Component
 public class UaFeatureService {
@@ -57,7 +52,7 @@ public class UaFeatureService {
     private final StringRedisTemplate redis;
     private final MeterRegistry registry;
 
-    /** 两个构造函数的 @Component 必须自己标 @Autowired（同 {@code RiskRuleService}，那条是 make up 的 --wait 抓到的）。 */
+    /** 存在两个构造函数时，作为 @Component 的构造函数必须显式标 @Autowired。 */
     @Autowired
     public UaFeatureService(@Value("${XSL_MYSQL_HOST:127.0.0.1}") String host,
                             @Value("${XSL_MYSQL_PORT:3307}") int port,
@@ -91,7 +86,7 @@ public class UaFeatureService {
         return rows;
     }
 
-    /** 整体替换；{@code changed=false} 与 {@code true} 必须能区分（不发没必要的广播）。 */
+    /** 整体替换；changed 必须区分有无变化，避免无谓广播。 */
     public Map<String, Object> replaceAll(List<RowForm> forms) {
         List<RowForm> valid;
         try {
@@ -104,8 +99,7 @@ public class UaFeatureService {
         for (RowForm f : valid) {
             base.update(UPSERT, f.dim(), f.seq(), f.key(), f.tokens());
         }
-        // 先写后删：反过来做的话，中途崩在一行上会留下一个空维度（所有流量判 unknown），
-        // 而现在这个顺序最坏是多留一行旧数据，读侧还认得它。
+        // 先写后删：反过来若中途崩溃会留下空维度（全部判 unknown）；当前顺序最坏多留一行旧数据，读侧仍认得。
         StringBuilder keep = new StringBuilder("DELETE FROM " + UaFeatureContract.TABLE + " WHERE NOT (");
         List<Object> args = new ArrayList<>();
         for (int i = 0; i < valid.size(); i++) {
@@ -198,7 +192,7 @@ public class UaFeatureService {
         return out;
     }
 
-    /** 报错里给可用值，但**不含 unknown**：它是兜底值，列出来就等于邀请人把它抄进表（下一句就会被另一条校验挡下）。 */
+    /** 可用值里不含 unknown：它是兜底值，列出来等于诱导人把它抄进表。 */
     private static String vocabulary(String dim) {
         java.util.stream.Stream<String> keys = dim.equals(UaFeatureContract.DIM_CONTAINER)
                 ? java.util.Arrays.stream(UaContainer.values()).map(UaContainer::key)

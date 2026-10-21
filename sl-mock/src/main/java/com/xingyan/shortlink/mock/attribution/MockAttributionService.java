@@ -16,12 +16,8 @@ import java.time.LocalDateTime;
 import java.util.List;
 
 /**
- * mock 宣发平台的接收判定（DESIGN 7.3 五条契约的实现，M3-03）。
- *
- * <p>顺序是刻意排的：<b>先重算、再幂等、最后落库</b>。校验和/batch_id 都在服务端用
- * {@link AttributionBatchCodec} 从 items 重新算出来，发送端给的串只用来比对——外部系统的声明
- * 不当事实用。checksum 不符直接 400 且<em>台账里不留这一行</em>：一个坏批次如果在台账里留下记录，
- * 事后看台账会以为"这段数据收到过"，而那恰恰是没收到的。
+ * 归因回传接收判定，顺序为重算、幂等、落库。
+ * checksum 与 batch_id 在服务端从 items 重算，发送端声明只用于比对；拒收的坏批次不入台账。
  */
 @Service
 public class MockAttributionService {
@@ -41,7 +37,7 @@ public class MockAttributionService {
         this.tenantId = tenantId;
     }
 
-    /** 这把 api key 属于哪个租户——信封里的 tenant_id 必须与它一致（DESIGN 7.3 ①）。 */
+    /** api key 绑定的租户，信封里的 tenant_id 必须与它一致。 */
     public long tenantId() {
         return tenantId;
     }
@@ -72,7 +68,7 @@ public class MockAttributionService {
             }
         }
 
-        // MySQL 的受影响行数在这里当幂等信号用：1 = 新批次插入成功，2 = 同 batch_id 已存在（只加了 times_received）
+        // MySQL 受影响行数充当幂等信号：1 是新批次，2 是同 batch_id 已存在（仅 times_received 自增）
         int touched = jdbc.update("INSERT INTO attribution_batch (batch_id, tenant_id, window_from, window_to, item_count, checksum) "
                         + "VALUES (?, ?, ?, ?, ?, ?) ON DUPLICATE KEY UPDATE times_received = times_received + 1",
                 batchId, batch.tenantId(), batch.from(), batch.to(), items.size(), checksum);
@@ -82,7 +78,7 @@ public class MockAttributionService {
         }
 
         for (AttributionStat s : items) {
-            // 按桶覆盖而不是累加：迟到变全后的新一版会以另一个 batch_id 再进来，覆盖才是"这一桶更准了"
+            // 按桶覆盖而非累加：修正后的批次会以新 batch_id 重投，覆盖表示该桶取到更准的值
             jdbc.update("INSERT INTO attribution_stat (tenant_id, campaign_id, channel_id, minute, pv, uv, valid_pv, bot_pv, batch_id) "
                             + "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?) AS new "
                             + "ON DUPLICATE KEY UPDATE pv = new.pv, uv = new.uv, valid_pv = new.valid_pv, "

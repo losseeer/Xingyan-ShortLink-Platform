@@ -13,8 +13,8 @@ import org.springframework.web.bind.annotation.RestController;
 import java.net.URI;
 
 /**
- * 跳转入口（DESIGN 7.1）：/s/{code} 与裸 /{code} 同义；404/410/403 返回极简落地 HTML，
- * 自定义落地页模板留 M2 看板期。
+ * 跳转入口：{@code /s/{code}} 与裸 {@code /{code}} 同义；
+ * 404/410/403 返回极简 HTML 落地页。
  */
 @RestController
 public class JumpController {
@@ -34,7 +34,7 @@ public class JumpController {
                     .<String>build();
         }
         if (decision.htmlBody() != null) {
-            // 中间页带的是"这一次点击"的归因参数，缓存过就等于把 A 的 click_id 发给 B
+            // 中间页带的是本次点击的归因参数，缓存会把 A 的 click_id 发给 B
             return ResponseEntity.status(decision.status())
                     .contentType(MediaType.TEXT_HTML)
                     .cacheControl(CacheControl.noStore())

@@ -8,12 +8,10 @@ import java.util.LinkedHashMap;
 import java.util.Map;
 
 /**
- * 手动触发一轮归因回传（DESIGN 7.2，M3-03）。
+ * 手动触发一轮归因回传，供验收与对账脚本即时取数，不必等默认 5 分钟一轮。
  *
- * <p>和 outbox 补偿那台一样<b>不在 {@code /api/} 前缀下</b>：网关与 nginx 都只路由 {@code /api/**}
- * 与数据面两条，所以它既不经租户 HMAC 也不从对外域名可达（DESIGN 7.2 的可达性说明同一节）。
- * 存在的理由很具体：回传默认 5 分钟一轮，验收与对账脚本不该为了拿一个数字等五分钟；
- * 顺带把 {@code queryMillis} 暴露出来——"每轮扫明细到底多贵"这个数就是从这里读的。
+ * <p>路径不在 {@code /api/} 前缀下：网关与 nginx 只路由 {@code /api/**} 与数据面两条，
+ * 因此它不经租户 HMAC，也不从对外域名可达。响应含 {@code queryMillis}，用于观测每轮取数开销。
  */
 @RestController
 public class AttributionPushController {

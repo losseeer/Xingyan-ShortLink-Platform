@@ -29,18 +29,17 @@ import java.util.TreeMap;
 import java.util.UUID;
 
 /**
- * 归因回传（DESIGN 6.3-3 / 7.3，M3-03）：把分钟桶的点击事实推给宣发数据平台（本机是 sl-mock 等价实现）。
+ * 归因回传：把分钟桶的点击事实推给宣发数据平台（本机是 sl-mock 等价实现）。
  *
- * <p>三件值得先说清的事：
- * ① <b>取明细表 {@code click_event FINAL} 而不是聚合表</b>——聚合表没有 valid_pv，且它靠 async_insert
- * 后台合并，part 未合并时读它本身就带重复/缺失风险，而推给外部平台的必须是能当基准的那份数（6.4 的对账
- * 也以它为基准）。代价是每轮扫一遍窗口明细，{@code queryMillis} 就是量这个代价的，实测写进 ITER-M3 §3。
- * ② <b>batch_id 由内容决定</b>（{@link AttributionBatchCodec#batchId}）：同一分钟的数会因迟到而变全，
- * 纯窗口 id 会把"更全的那一版"当重复丢掉。
- * ③ <b>不重试、不水位</b>：失败就等下一轮。回看窗口内同批内容算出同一个 id，接收端幂等吸收；
- * 因此这里没有任何需要持久化的游标，代价是"迟到超过回看窗口的点击不进回传"（边界写在 6.3）。
- * ④ <b>回看窗口必须撑住轮距</b>（{@link #effectiveLookback}）：不接缝的话丢的不是"迟到的点击"而是
- * "整段没人推的分钟"，这是两件不同性质的事，M5-01 就是为它写的。
+ * 取明细表 {@code click_event FINAL} 而不是聚合表：聚合表没有 valid_pv，且靠 async_insert 后台合并，
+ * part 未合并时读它本身带重复/缺失风险，而推给外部平台的必须是能当对账基准的那份数。
+ * 代价是每轮扫一遍窗口明细，{@code queryMillis} 就是量这个代价的。
+ *
+ * batch_id 由内容决定（{@link AttributionBatchCodec#batchId}）：同一分钟的数会因迟到而变全，
+ * 纯窗口 id 会把更全的那一版当重复丢掉。
+ *
+ * 不重试、不维护水位：失败就等下一轮，回看窗口内同批内容算出同一个 id，由接收端幂等吸收。
+ * 因此这里没有需要持久化的游标，代价是迟到超过回看窗口的点击不进回传。
  */
 @Component
 public class AttributionPushService {
@@ -82,7 +81,7 @@ public class AttributionPushService {
         if (this.lookbackMinutes != Math.max(1, Math.min(lookbackMinutes, 60))) {
             log.warn("[push] 回看下限生效：配置 xsl.push.lookback-minutes={} 撑不住 interval={}ms，按 {} 分钟回看。"
                             + "窗口是 [截断now-回看, 截断now) 而轮次每 {} 分钟跑一次，回看短于间隔就每轮之间有分钟"
-                            + "永远不进任何窗口——那种缺口在日志和对账里都长得像「没人点的分钟」（DESIGN 6.3-3，M5-01）",
+                            + "永远不进任何窗口——那种缺口在日志和对账里都长得像「没人点的分钟」",
                     lookbackMinutes, intervalMs, this.lookbackMinutes, Math.round(intervalMs / 60000.0));
         }
         this.endpoint = endpoint == null ? "" : endpoint.trim();
@@ -92,11 +91,11 @@ public class AttributionPushService {
     }
 
     /**
-     * 回看窗口的下限：至少「间隔分钟 + 1」，让相邻两轮的首尾相接（M5-01，外部评审 F1）。
+     * 回看窗口下限：至少「间隔分钟 + 1」，让相邻两轮首尾相接。
      *
-     * <p>{@code +1} 那一分钟不是凑数：{@code fixedDelay} 是"上一轮<b>跑完</b>再等 interval"，
-     * 所以真实轮距是 interval + 取数耗时；少这一分钟，慢的那一轮就把边界上的分钟漏掉。
-     * 上限仍沿用 60：interval ≥ 59 分钟时这个下限压不进回看窗口，那是配置本身该改（不改代码兜）。
+     * {@code +1} 那一分钟不是凑数：{@code fixedDelay} 是"上一轮跑完再等 interval"，真实轮距是
+     * interval + 取数耗时，少这一分钟，慢的那一轮会漏掉边界上的分钟。上限仍是 60；
+     * interval ≥ 59 分钟时这个下限压不进回看窗口，那属于配置本身要改。
      */
     static int effectiveLookback(int intervalMs, int configured) {
         int intervalMinutes = Math.max(1, (int) Math.ceil(Math.max(intervalMs, 1) / 60000.0));
@@ -119,7 +118,7 @@ public class AttributionPushService {
     }
 
     public Summary pushOnce() {
-        // 只推"已经关闭的分钟"：now 那一分钟还没写完，推它会得到一个必然偏小的数
+        // 只推已经关闭的分钟：now 那一分钟还没写完，推它会得到一个必然偏小的数
         LocalDateTime to = LocalDateTime.now().truncatedTo(ChronoUnit.MINUTES);
         LocalDateTime from = to.minusMinutes(lookbackMinutes);
         Map<Long, List<AttributionStat>> byTenant;
@@ -156,9 +155,8 @@ public class AttributionPushService {
     }
 
     /**
-     * SENT/DUPLICATED/REJECTED 都说的是<b>对端怎么回我</b>；SKIPPED 是本机决定不推、ERROR 是没送到。
-     * 分开是有必要的：开发库里 seed 了 1002/1003 两个租户，它们的点击如果和 rejected 混在一起，
-     * 每轮都会冒出一个"对端拒收"的假信号，而真拒收反而被淹掉。
+     * SENT/DUPLICATED/REJECTED 说的是对端怎么回，SKIPPED 是本机决定不推，ERROR 是没送到。
+     * 混在一起会让开发库里那些不在推送身份内的租户每轮冒出一个"对端拒收"的假信号。
      */
     private enum Result {SENT, DUPLICATED, REJECTED, SKIPPED, ERROR}
 
@@ -168,8 +166,7 @@ public class AttributionPushService {
             return Result.ERROR;
         }
         if (tenant != tenantAllowList) {
-            // 单机只配一把 key、一个租户；真实形态是每租户一把（DESIGN 7.3 ①）。
-            // 越界的数据宁可不推，也不带着一个接收端无法对齐身份的租户号出去。
+            // 本部署只配一把 key、一个租户；越界的批次宁可不推，也不带一个对端无法对齐身份的租户号出去
             log.info("[push] 租户 {} 不在本部署的推送身份内（只推 {}），这一批跳过 items={}",
                     tenant, tenantAllowList, stats.size());
             count("skipped", 1);
@@ -186,7 +183,7 @@ public class AttributionPushService {
         envelope.put("items", stats);
         byte[] body;
         try {
-            // 签名要覆盖"发出去的那串字节"，所以 body 只生成一次：先序列化、后按同一份字节算签名
+            // body 只生成一次：签名要覆盖发出去的那串字节
             body = mapper.writeValueAsBytes(envelope);
         } catch (Exception e) {
             log.error("[push] batch 序列化失败 tenant={}: {}", tenant, e.toString());
@@ -218,8 +215,8 @@ public class AttributionPushService {
                 return dup ? Result.DUPLICATED : Result.SENT;
             }
             if (status == 400 || status == 401 || status == 403) {
-                // 对端明确说这批有问题（校验和、签名、租户身份）——重试同一批内容不会有不同结果，
-                // 所以照计 rejected，让它在指标上露头而不是被"下一轮再说"淹掉。
+                // 对端明确说这批有问题（校验和、签名、租户身份）：重投同一批内容不会有不同结果，
+                // 所以照计 rejected，让它在指标上露头
                 count("rejected", 1);
                 log.warn("[push] 对端拒收 batch_id={} status={} body={}", batchId, status, brief(resp.body()));
                 return Result.REJECTED;
@@ -234,7 +231,7 @@ public class AttributionPushService {
         }
     }
 
-    /** 窗口内按 (tenant, campaign, channel, minute) 聚合；空活动的点击不进回传（宣发平台按活动建漏斗）。 */
+    /** 窗口内按 (tenant, campaign, channel, minute) 聚合；空活动的点击不进回传（宣发平台按活动归因）。 */
     private Map<Long, List<AttributionStat>> aggregate(LocalDateTime from, LocalDateTime to) throws Exception {
         String sql = "SELECT tenant_id, campaign_id, channel_id, toStartOfMinute(click_time) AS minute,"
                 + " count() AS pv, uniqExact(ip_hash) AS uv,"
@@ -259,7 +256,7 @@ public class AttributionPushService {
         return byTenant;
     }
 
-    /** ClickHouse 的 DateTime 串是 "yyyy-MM-dd HH:mm:ss"，两侧都要同一个形状才能算出同一个 hash。 */
+    /** ClickHouse 的 DateTime 串是 "yyyy-MM-dd HH:mm:ss"，两侧同一个形状才算得出同一个 hash。 */
     private static LocalDateTime parseMinute(String raw) {
         return LocalDateTime.parse(raw.trim().replace(' ', 'T'));
     }

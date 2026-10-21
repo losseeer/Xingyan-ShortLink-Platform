@@ -10,12 +10,8 @@ import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
 /**
- * 假订单落库（DESIGN 附录 B，M3-04）。
- *
- * <p>只有一件事值得单独说：{@code order_id} 是**幂等键**，不是普通列。购票侧"点了没成再点一次"
- * 会拿同一个订单号重发，此时必须返回已有记录而不是再插一行——否则订单数虚高，端到端对账 ②
- * 的分母当场失真，而且错得很难看（转化率莫名掉一截，没人会怀疑到"提交两次"上）。
- * {@code times_submitted} 把这次吸收留在台账里可查。
+ * mock 订单落库。order_id 是幂等键：同号重投不插新行，仅 times_submitted 自增，
+ * 避免订单数虚高让对账分母失真。
  */
 @Service
 public class MockOrderService {
@@ -43,7 +39,7 @@ public class MockOrderService {
         if (clickId.isEmpty()) {
             throw reject("click_id 必填（附录 B 的对账键，没有它这单在点击侧认不回来）");
         }
-        // MySQL 的受影响行数：1 = 新订单插入；2 = 同 order_id 已存在，只把 times_submitted 加了一
+        // MySQL 受影响行数充当幂等信号：1 是新订单，2 是同 order_id 已存在（仅 times_submitted 自增）
         int touched = jdbc.update("INSERT INTO mock_order (order_id, click_id, channel_id, campaign_id, promoter_id, "
                         + "first_click_time, last_click_time) VALUES (?, ?, ?, ?, ?, ?, ?) "
                         + "ON DUPLICATE KEY UPDATE times_submitted = times_submitted + 1",

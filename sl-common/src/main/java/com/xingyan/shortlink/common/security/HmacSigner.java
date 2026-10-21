@@ -8,11 +8,12 @@ import javax.crypto.Mac;
 import javax.crypto.spec.SecretKeySpec;
 
 /**
- * 租户 API 请求 HMAC-SHA256 签名（DESIGN 9.4）。
- * 规范化串：METHOD \n path \n timestamp-millis \n nonce \n sha256hex(body)，密钥 = tenant.api_key。
+ * 租户 API 请求的 HMAC-SHA256 签名。
+ * 规范化串：METHOD \n path \n timestamp-millis \n nonce \n sha256hex(body)，密钥为 tenant.api_key。
  */
 public final class HmacSigner {
 
+    /** 时间戳容许的时钟偏差，超出即判为重放。 */
     public static final long TIMESTAMP_WINDOW_MILLIS = 5 * 60 * 1000L;
     public static final String HEADER_API_KEY = "X-Api-Key";
     public static final String HEADER_TIMESTAMP = "X-Timestamp";
@@ -37,6 +38,7 @@ public final class HmacSigner {
         }
     }
 
+    /** 待验签串按小写归一；比较走定长时间，避免逐字节时序泄露。 */
     public static boolean verify(String secret, String canonical, String signature) {
         byte[] expected = sign(secret, canonical).getBytes(StandardCharsets.UTF_8);
         byte[] actual = signature == null ? new byte[0] : signature.toLowerCase().getBytes(StandardCharsets.UTF_8);

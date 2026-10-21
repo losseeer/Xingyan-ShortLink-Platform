@@ -18,8 +18,8 @@ import java.nio.charset.StandardCharsets;
 import java.time.Duration;
 
 /**
- * Idempotency-Key 中间件（DESIGN 7.2）：POST /api/** 携带该头时，
- * 首次执行并缓存响应（Redis 24h），重试直接重放缓存——主办方网络抖动重试不产生重复链接。
+ * Idempotency-Key 中间件：POST /api/** 带该头时首次执行并缓存响应（Redis 24h），
+ * 重试直接重放缓存，客户端网络重试不产生重复链接。
  */
 @Component
 @Order(10)

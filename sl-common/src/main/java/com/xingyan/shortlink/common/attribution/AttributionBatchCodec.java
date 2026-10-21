@@ -11,17 +11,12 @@ import java.util.Comparator;
 import java.util.List;
 
 /**
- * 归因回传的「规范化串 → checksum → batch_id」算法（DESIGN 7.3，M3-03）。
+ * 归因回传的「规范化串 → checksum → batch_id」算法。放 sl-common 是因为发送端（sl-consumer）
+ * 与接收端（sl-mock）必须逐字符算出同一个串，两侧实现一旦漂，接收端就把每个批次判成校验和不符而拒收。
  *
- * <p>放 sl-common 是因为<b>发送端（sl-consumer）与接收端（sl-mock）必须逐字符算出同一个串</b>：
- * 两份实现漂了，症状是接收端把每一个批次都判成"校验和 mismatch"然后 400 拒收——回传看起来在跑，
- * 实际上一个数都没落地。这和 {@code RouteCacheContract}、UA 词汇表是同一类跨端契约。
- *
- * <p>三处细节是刻意的，改动前先想清楚：
- * ① 排序键是 {@code (campaign, channel, minute)}，与 checksum 用同一顺序——顺序就是内容的一部分；
- * ② minute 参与拼接时用 <b>UTC 偏移的 epoch 秒</b>而不是格式化串，避免两侧时区/秒位省略造成的假差异；
- * ③ 用 SHA-1 而不是取密码学强度：这里的目的是<b>传输完整性</b>（数没数错、有没有截断），
- *    身份与防篡改由 HMAC-SHA256 签名那一层负责（DESIGN 9.4）。
+ * 三点是刻意的：① 排序键 (campaign, channel, minute) 即 checksum 顺序，顺序就是内容的一部分；
+ * ② minute 用 UTC 偏移的 epoch 秒而非格式化串，避免时区/秒位省略造成假差异；
+ * ③ 用 SHA-1 只为传输完整性（防数错、截断），身份与防篡改由 HMAC-SHA256 签名层负责。
  */
 public final class AttributionBatchCodec {
 
@@ -61,10 +56,8 @@ public final class AttributionBatchCodec {
 
     /**
      * 内容寻址的批次号：{@code xsl-{tenant}-{from}-{to}-{sha1 前 10 位}}。
-     *
-     * <p>为什么 id 里要带内容 hash 而不是只用窗口：同一分钟桶的数会因迟到而变全。纯窗口 id 会让
-     * 「更全的那一版」被当成重复投递丢掉；带上内容后，重投（内容没变）id 相同被幂等吸收，
-     * 补投（内容变了）id 不同、走按桶覆盖更新（DESIGN 6.3-3）。
+     * id 带内容 hash 而不只用窗口：同一分钟桶会因迟到数据变全，纯窗口 id 会把更全的一版当重复丢掉；
+     * 带内容后重投（内容没变）id 相同被幂等吸收，补投（内容变了）id 不同、走按桶覆盖更新。
      */
     public static String batchId(long tenantId, LocalDateTime from, LocalDateTime to, List<AttributionStat> items) {
         String hash = checksum(items);

@@ -10,8 +10,7 @@ import java.util.Map;
 import java.util.UUID;
 
 /**
- * M1-04 鉴权探针：验证网关 HMAC 过滤器放行后注入的 X-Tenant-Id，
- * 并借 requestId 观察 Idempotency-Key 重放行为。M1-06 后仍保留作运维自检。
+ * 鉴权探针：回显网关 HMAC 放行后注入的 X-Tenant-Id，requestId 用于观察 Idempotency-Key 重放，供运维自检。
  */
 @RestController
 @RequestMapping("/api/v1/ping")

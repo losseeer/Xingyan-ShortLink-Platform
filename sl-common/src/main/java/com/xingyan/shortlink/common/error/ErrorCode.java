@@ -1,7 +1,7 @@
 package com.xingyan.shortlink.common.error;
 
 /**
- * 全模块统一错误码（DESIGN 7.1/7.2 响应约定的编码化）。
+ * 全模块统一错误码。
  */
 public enum ErrorCode {
 

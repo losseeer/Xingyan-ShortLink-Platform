@@ -16,7 +16,7 @@ import java.util.ArrayList;
 import java.util.List;
 
 /**
- * 批量消费 → ClickHouse（DESIGN 6.3）：手动提交 offset，写失败抛出重试（at-least-once），
+ * 批量消费 → ClickHouse：手动提交 offset，写失败抛出、由 Kafka 重投（at-least-once），
  * 重复由 event_id + ReplacingMergeTree 幂等消化。
  */
 @Component

@@ -25,20 +25,16 @@ import java.util.Map;
 import java.util.Set;
 
 /**
- * 行为评分规则的行式真源（DESIGN 5.3 第 3 层 / 6.2 双轨模式，M4-03）。
+ * 行为评分规则的行式真源：这里可逐条校验、可查冲突，jump 求值用的是它自己编译出的内存快照
+ * （{@code RiskRuleSource}）。保存时校验因此是这条链上唯一的护栏——非法值进了表，jump 侧只能计数
+ * 并跳过，等于一次误配把整条评分静默废掉。
  *
- * <p>与路由规则同一对关系：<b>这里是可逐条校验、可查冲突的真源</b>，jump 求值用的是它自己
- * 编译出的内存快照（{@code RiskRuleSource}）。所以"保存时校验"是这条链上唯一的护栏——
- * 一旦让非法值进了表，jump 侧只能计数并跳过（{@code xsl_jump_risk_rule_unusable_total}），
- * 那等于一次误配把整条评分静默废掉。
+ * 整体替换（PUT 语义）：一次请求描述的就是"以后应该是哪几条"，没提到的类型会被删掉。
+ * 删一条规则因此不需要 DELETE 端点，也不会出现两个请求各改一半的中间状态。
  *
- * <p>整体替换（PUT 语义）与路由规则一致：一次请求描述的就是"以后应该是哪几条"，
- * 没提到的类型会被删掉。这样"删一条规则"不需要另开一个 DELETE 端点，也不会出现
- * 半套规则被两个请求各自改了一半的状态。
- *
- * <p>写完发一次失效广播（{@code xsl:risk:evict}）。广播不在正确性链路上：丢了就是 TTL 之后自愈。
- * 它买到的是<b>「下一击就用到新快照」</b>（实测 0s，见 ITER-M4 §3 那条），不是"广播那一刻所有实例都已更新"——
- * 空闲实例握着旧快照直到它接到下一个请求，因为读库发生在请求线程里而不是订阅线程里。
+ * 写完发一次失效广播（{@code xsl:risk:evict}）。它买到的是"下一击就用到新快照"，不是"广播那一刻
+ * 所有实例都已更新"：读库发生在请求线程里，空闲实例握着旧快照直到接到下一个请求。
+ * 广播不在正确性链路上，丢了就是 TTL 之后自愈。
  */
 @Component
 public class RiskRuleService {
@@ -59,11 +55,7 @@ public class RiskRuleService {
     private final StringRedisTemplate redis;
     private final MeterRegistry registry;
 
-    /**
-     * 两个构造函数的 @Component 必须自己标 @Autowired：不标的话 Spring 会去找无参构造，
-     * 报 "No default constructor found" 并把整个管理面带崩（这条是 `make up` 的 --wait 抓到的，
-     * 单测里因为走的是那个包级构造，全绿也看不见）。
-     */
+    /** 两个构造函数并存时必须标 @Autowired：不标 Spring 会找无参构造并报 No default constructor found。 */
     @Autowired
     public RiskRuleService(@Value("${XSL_MYSQL_HOST:127.0.0.1}") String host,
                            @Value("${XSL_MYSQL_PORT:3307}") int port,
@@ -100,9 +92,8 @@ public class RiskRuleService {
     }
 
     /**
-     * 整体替换。返回 {@code {changed: true|false, rules: [...]}}——
-     * {@code changed=false} 也要能区分出来：不发广播的"保存成功"和发了广播的保存成功，
-     * 在验收里是两件事（重复提交同一份规则不该让两个实例白刷一次快照）。
+     * 整体替换，返回 {@code {changed, rules, version}}。{@code changed=false} 也要能区分出来：
+     * 重复提交同一份规则不该让 jump 实例白刷一次快照。
      */
     public Map<String, Object> replaceAll(List<RuleForm> forms) {
         List<RuleForm> valid;
@@ -130,7 +121,6 @@ public class RiskRuleService {
             try {
                 redis.convertAndSend(RiskContract.EVICT_CHANNEL, RiskContract.EVICT_PAYLOAD);
             } catch (RuntimeException e) {
-                // 广播失败不推翻这次保存：规则已经落库，最坏是 30s 后 TTL 到期才换新快照
                 log.warn("[risk] 失效广播发送失败（规则已保存，jump 侧最长 {}s 后自行刷新）：{}",
                         30, e.getMessage());
             }
@@ -225,7 +215,7 @@ public class RiskRuleService {
         }
     }
 
-    /** 提交进来的形状。字段名走 snake_case（与全站请求体一致）。 */
+    /** 提交进来的形状，字段名走 snake_case。 */
     public record RuleForm(String type, String matchValue, Integer score, Integer priority, Integer enabled, String remark) {
     }
 }

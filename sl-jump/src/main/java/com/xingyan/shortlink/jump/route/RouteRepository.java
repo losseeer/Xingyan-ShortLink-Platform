@@ -21,14 +21,8 @@ import java.util.List;
 import java.util.Optional;
 
 /**
- * 跳转路由三级读取（DESIGN 5.2/8.1）：Caffeine(L1) → Redis sl:r:{code}(L2) → link_route 回源(L3)。
- * 空值标记 sl:r:nx:{code} 防穿透（布隆/Cuckoo 留 M2/M3，M1 以空值标记为唯一存在性负反馈）。
- * 回源写回用 Lua version 比较防旧值覆盖新值（DESIGN 8.4）。
- *
- * <p>M5-02 起回源那一次查询失败<b>不抛穿</b>：DB 不可达时这一击按未命中处理并计
- * {@code xsl_jump_route_lookup_total{level="error"}}，但<b>什么都不缓存</b>——既不写空值标记也不进 L1。
- * 差别是实打实的：缓存一个"查不到"会把一次数据库抖动升级成"这条链接 5 分钟内一直 404"，
- * 而它是活的。宁可让下一击再试一次。
+ * 跳转路由三级读取：Caffeine(L1) → Redis {@code sl:r:{code}}(L2) → link_route 回源(L3)。
+ * 空值标记 {@code sl:r:nx:{code}} 防穿透；回源写回用 Lua 比较 version 防旧值覆盖新值。
  */
 @Component
 public class RouteRepository {
@@ -72,9 +66,8 @@ public class RouteRepository {
     }
 
     /**
-     * 收到失效广播后丢掉本地那一份（DESIGN 8.4，M3-02）。刻意<b>不</b>顺手删 L2：管理面发布前已经把
-     * 新值写进 {@code sl:r:{code}}，这里再删一次只会把两个 jump 实例同时打回 DB 回源（自己造一次回源风暴）。
-     * 计数留在这里，是为了让"亚秒收敛"有旁证可查——广播一条都没收到时，指标会诚实地一直不涨。
+     * 收到失效广播后只丢本地那一份。刻意不删 L2：管理面发布前已把新值写进 {@code sl:r:{code}}，
+     * 再删一次会把多个实例同时打回 DB 回源。计数留在这里，广播一条没收到时指标会诚实地不涨。
      */
     public void evictLocal(String code) {
         if (code == null || code.isBlank()) {
@@ -97,10 +90,7 @@ public class RouteRepository {
         return outcome.route();
     }
 
-    /**
-     * {@code cacheable=false} 只有一种来源：回源查询报错。那种"空"不是事实，是没查到——
-     * 进了 L1 就把 1 秒的故障放大成 30 秒的 404（{@code xsl.jump.local-cache-ttl-seconds}）。
-     */
+    /** cacheable=false 只来自回源报错：那种空不是事实是没查到，缓存它会把短暂故障放大成一整段 TTL 的 404。 */
     private record Outcome(Optional<RouteConfig> route, boolean cacheable) {
 
         static Outcome of(Optional<RouteConfig> route) {
@@ -109,8 +99,7 @@ public class RouteRepository {
     }
 
     private Outcome load(String code) {
-        // Redis 读失败要当成"未命中"而不是让请求抛穿（DESIGN 8.3：Redis 挂 → Caffeine 兜底 + 回源直读，
-        // 跳转成功率不跌零）。M2-11 之前只有写回侧做了保护，读侧靠 30s 的 L1 侥幸挡着。
+        // Redis 读失败按未命中处理而非抛穿：Redis 挂时靠 Caffeine + 回源直读顶上，跳转成功率不跌零。
         String json = null;
         boolean nullMarked = false;
         try {
@@ -134,7 +123,7 @@ public class RouteRepository {
             rows = jdbc.queryForList(
                     "SELECT route_json FROM link_route WHERE short_code = ?", String.class, code);
         } catch (Exception e) {
-            // 不写空值标记、不进 L1：见类注释。Redis 侧同样不动，恢复后下一击自然回源。
+            // 不动 Redis：空值标记也不写，恢复后下一击自然回源。
             dbError.increment();
             log.warn("[jump] 回源失败，本次按未命中处理且不缓存 code={}: {}", code, e.toString());
             return new Outcome(Optional.empty(), false);

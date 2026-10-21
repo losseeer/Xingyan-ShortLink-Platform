@@ -17,7 +17,7 @@ import org.springframework.web.bind.annotation.RestController;
 import java.util.Map;
 
 /**
- * 管理面链接接口（DESIGN 7.2，前缀 /api/v1，经网关 HMAC 后注入 X-Tenant-Id）。
+ * 管理面链接接口，前缀 /api/v1；X-Tenant-Id 由网关 HMAC 鉴权后注入。
  */
 @RestController
 @RequestMapping("/api/v1/links")
@@ -51,7 +51,7 @@ public class LinkController {
         return ApiResponse.ok(linkService.update(requireTenant(tenantId), code, req));
     }
 
-    /** 规则整体替换（DESIGN 6.2 双轨；PUT 而非 PATCH，见 UpdateRulesRequest 的注释）。 */
+    /** 规则整体替换；用 PUT 而非 PATCH 的理由见 UpdateRulesRequest。 */
     @PutMapping("/{code}/rules")
     public Map<String, Object> replaceRules(
             @RequestHeader(value = "X-Tenant-Id", required = false) String tenantId,

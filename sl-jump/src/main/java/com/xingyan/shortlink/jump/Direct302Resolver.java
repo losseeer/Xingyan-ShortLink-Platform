@@ -17,11 +17,8 @@ import org.springframework.boot.autoconfigure.condition.ConditionalOnProperty;
 import org.springframework.stereotype.Service;
 
 /**
- * 回退形态：{@code xsl.jump.mode=direct302}（DESIGN 第十章承诺的"纯 302 回退开关"，M2-33 才成真）。
- *
- * <p>与 {@link DynamicRouteResolver} 共用 {@link JumpChain} 那条链路，只把目标固定成
- * {@code origin_url}，所以这个开关是可证伪的：该模式下任何请求都不会返回 200 中间页
- * （M2-35 的开关验证段就断言这一条）。
+ * 回退形态：{@code xsl.jump.mode=direct302} 时装配，目标固定为 {@code origin_url}。
+ * 该模式下任何请求都不会返回 200 中间页。
  */
 @Service
 @ConditionalOnProperty(name = "xsl.jump.mode", havingValue = "direct302")

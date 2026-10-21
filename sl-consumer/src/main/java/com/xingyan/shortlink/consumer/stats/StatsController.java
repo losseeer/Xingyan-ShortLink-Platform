@@ -15,13 +15,12 @@ import java.util.Map;
 import java.util.function.Supplier;
 
 /**
- * 看板只读统计（DESIGN 7.1 接口表 + 7.2「可达性与边界」，M3-05）。四条都是 GET、都只读 ClickHouse。
+ * 看板只读统计：全部为 GET，只读 ClickHouse。
  *
- * <p>这条前缀<b>不经网关 HMAC</b>（nginx 直接反代到 consumer，是 v2.2 起就存在的路由），
- * 所以浏览器里不需要、也不能放密钥。代价写在 DESIGN 9.1 的风险表里：聚合数字对任何能访问入口的人开放。
+ * <p>{@code /api/v1/stats} 由 nginx 直接反代到 consumer，不经网关 HMAC，浏览器侧不需要也不能放密钥；
+ * 代价是聚合数字对所有能访问入口的人开放。
  *
- * <p>{@code /links/{code}} 是 M1-09 就有的老接口，路径与 `click_count` 字段都保留着——
- * {@code make demo} 与 {@code accept-m1-09.sh} 在读它，改形状就是契约破坏（所以本轮必重跑那两条）。
+ * <p>{@code /links/{code}} 的路径与 {@code click_count} 字段是 demo 与验收脚本读取的契约，不能改形状。
  */
 @RestController
 @RequestMapping("/api/v1/stats")
@@ -41,7 +40,7 @@ public class StatsController {
         this.maxLimit = maxLimit;
     }
 
-    /** 单链接：汇总 + 时间序列（窗口左闭右开，粒度不给就自动）。 */
+    /** 单链接汇总 + 时间序列，窗口左闭右开，粒度缺省时自动选择。 */
     @GetMapping("/links/{code}")
     public Map<String, Object> link(@PathVariable String code,
                                     @RequestParam(required = false) String from,
@@ -51,7 +50,7 @@ public class StatsController {
         return timed("links", w, () -> ApiResponse.ok(stats.linkStats(code, w)));
     }
 
-    /** 链接列表页：某租户在窗口内**有点击**的短码及其四档计数。 */
+    /** 某租户在窗口内有点击的短码列表及四项计数。 */
     @GetMapping("/tenants/{tenantId}/links")
     public Map<String, Object> tenantLinks(@PathVariable String tenantId,
                                            @RequestParam(required = false) String from,
@@ -66,7 +65,6 @@ public class StatsController {
         return timed("tenant_links", w, () -> ApiResponse.ok(stats.tenantLinks(tenant, w, size, skip)));
     }
 
-    /** 双指标页的时间序列：租户维度的走势（与渠道分布是两种 GROUP BY 轴，不共用一条接口）。 */
     @GetMapping("/tenants/{tenantId}/timeseries")
     public Map<String, Object> tenantTimeseries(@PathVariable String tenantId,
                                                  @RequestParam(required = false) String from,
@@ -77,7 +75,7 @@ public class StatsController {
         return timed("tenant_timeseries", w, () -> ApiResponse.ok(stats.tenantTimeseries(tenant, w)));
     }
 
-    /** 渠道漏斗页：渠道 → 点击 →（有效／被频控拦下）+ 容器维度。 */
+    /** 渠道维度分布：点击、有效与频控计数；与时间序列是不同 GROUP BY 轴，各用独立接口。 */
     @GetMapping("/tenants/{tenantId}/channels")
     public Map<String, Object> tenantChannels(@PathVariable String tenantId,
                                               @RequestParam(required = false) String from,
@@ -88,7 +86,7 @@ public class StatsController {
         return timed("tenant_channels", w, () -> ApiResponse.ok(stats.tenantChannels(tenant, w)));
     }
 
-    /** 活动趋势：DESIGN 7.1 那行"活动漏斗"的兑现（转化那一档本期是 available=false）。 */
+    /** 活动维度趋势统计；转化档位当前恒为 available=false。 */
     @GetMapping("/campaigns/{campaignId}")
     public Map<String, Object> campaign(@PathVariable String campaignId,
                                         @RequestParam(required = false) String from,
@@ -99,11 +97,8 @@ public class StatsController {
     }
 
     /**
-     * 每次查询计一次时（`xsl_stats_query_total{endpoint,result}` + `xsl_stats_seconds{endpoint,window}`）。
-     *
-     * <p>失败也要计数，否则"CH 挂了"在指标上长得和"没人访问"一模一样——8.5 那条规矩（写下的指标
-     * 必须被读到过一次、而且要能区分成败）就是为这个。histogram 桶开着才有 P95 可读，
-     * "24h/7d 到底多贵"这个实测数字就从这里取。
+     * 每次查询记一次计数与一次计时：xsl_stats_query_total{endpoint,result} 与 xsl_stats_seconds{endpoint,window}。
+     * 失败同样计数，避免后端故障与无流量在指标上无法区分；开 histogram 桶以读取 P95。
      */
     private Map<String, Object> timed(String endpoint, StatsWindow w, Supplier<Map<String, Object>> call) {
         long started = System.nanoTime();

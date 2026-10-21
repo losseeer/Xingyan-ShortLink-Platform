@@ -28,17 +28,15 @@ import java.util.Optional;
 import java.util.UUID;
 
 /**
- * 跳转决策链（DESIGN 5.2 的步骤序）：路由 → status/expire → <b>频控</b> → access_limit 扣减
- * → UA 分类 → <b>一级决策（子类的唯一变化点）</b> → 归因拼接 → ClickEvent → 响应形态映射。
+ * 跳转决策链：路由 → status/expire → 频控 → access_limit 扣减 → UA 分类 → 一级决策
+ * → 归因拼接 → ClickEvent → 响应形态映射。
  *
- * <p>两个子类（{@link Direct302Resolver} / {@link DynamicRouteResolver}）由 {@code xsl.jump.mode}
- * 条件装配选一个（DESIGN 6.2「真开关」），<b>共用这一条链路</b>：链路里"频控排在配额之前"
- * "被拦仍发事件""冷重建按快照播种"都是 M2-00/M2-11/M2-12 一轮轮修出来的结论，
- * 复制成两份实现就是埋一份会漂移的副本——那才是这里真正要防的事故。
+ * 两个子类（{@link Direct302Resolver} / {@link DynamicRouteResolver}）由 {@code xsl.jump.mode}
+ * 条件装配选一个，共用这一条链路：频控排在配额之前、被拦仍发事件、冷重建按快照播种这些口径
+ * 只有一份实现，复制成两份就是埋一份会漂移的副本。
  *
- * <p>归因拼接只做一次（DESIGN 6.2）：目标里的"主落地地址"拼上白名单参数与 {@code xy_click_id}，
- * 中间页里的其它 H5 引用一律复用这条已拼好的串，所以一次点击只有一个 click_id。
- * {@code app_scheme} 的 scheme 不拼（App deeplink 归因是另一条链路，本期 mock 不做）。
+ * 归因拼接只做一次：主落地地址拼上白名单参数与 {@code xy_click_id}，中间页里的其它 H5 引用
+ * 一律复用这条已拼好的串，所以一次点击只有一个 click_id。{@code app_scheme} 的 scheme 不拼。
  */
 abstract class JumpChain implements JumpResolver {
 
@@ -98,15 +96,14 @@ abstract class JumpChain implements JumpResolver {
         String ip = ClientIdentity.ip(request);
         String ipHash = ClientIdentity.hash(ipSalt, ip);
         String userAgent = header(request, "User-Agent");
-        // 分类在这里做一次并传下去：跳转路径是被测出的瓶颈，不在每个分支各扫一遍 UA。
-        // 一次请求只取一份特征表快照：判定用的表和写进 feature_version 的版本必须是同一份，
-        // 取两次就可能在换版那一刻记到一个"没参与这次判定"的版本上（M4-05）。
+        // UA 分类与特征表快照各取一次，之后传给分支和事件：跳转路径是被测出的瓶颈，不该重复扫；
+        // 判定用的表和写进 feature_version 的版本必须是同一份
         UaClassifier ua = features.classifier();
         UaClassifier.Profile profile = ua.classify(userAgent);
         RateLimiter.Decision limited = rateLimiter.check(code, ipHash, rc.rateLimitPerMinute());
         if (!limited.allowed()) {
-            // 被拦的点击没有跳转目标，也就没有 URL 上的 xy_click_id —— click_id 留空串而不是造一个：
-            // 对账时"查不到订单"和"这一击压根没落到落地页"必须是两件事（区分方式见 DESIGN 4.2 注释）
+            // 被拦的点击没有跳转目标，也就没有 URL 上的 xy_click_id。click_id 留空串而不是造一个：
+            // "查不到订单"和"这一击没落到落地页"必须是两件事
             publish(buildEvent(code, rc, "", String.valueOf(idGenerator.nextId()), ipHash, request, profile,
                     ua.fingerprint(), risk.evaluate(userAgent, header(request, "Referer"), ip, true)));
             return count(JumpDecision.rateLimited("访问过于频繁，请稍后再试", limited.retryAfterSeconds()));
@@ -122,8 +119,7 @@ abstract class JumpChain implements JumpResolver {
                 AttributionParamMerger.merge(target.landingForAttribution(), attrs, idGenerator);
         String urlLink = target.kind() == TargetKind.WX_URLLINK
                 ? urlLinkProvider.create(target.path(), merged.url()) : null;
-        // M4-04：评分在"这次点击去哪儿"全部决定完之后才做，且它的结果只进事件、不进响应——
-        // 本期只标记不处置（DESIGN 5.3），这条顺序本身就是"评分改不了跳转结果"的实现证据（验收另有断言）。
+        // 评分在目标全部决定完之后才做，结果只进事件、不进响应：本期只标记不处置
         publish(buildEvent(code, rc, merged.clickId(), merged.traceId(), ipHash, request, profile,
                 ua.fingerprint(), risk.evaluate(userAgent, header(request, "Referer"), ip, false)));
         return count(deliver(target, merged.url(), urlLink));
@@ -138,7 +134,7 @@ abstract class JumpChain implements JumpResolver {
         return JumpDecision.page(IntermediatePage.render(target, landing, target.schemeUrl(), urlLink));
     }
 
-    /** M1-08 接线：白名单归因参数（channel/campaign/promoter + utm_* 从短链请求 query 透传）。 */
+    /** 白名单归因参数：channel/campaign/promoter 取自路由，utm_* 从短链请求 query 透传。 */
     private static Map<String, String> attribution(RouteConfig rc, HttpServletRequest request) {
         Map<String, String> attrs = new LinkedHashMap<>();
         putIfPresent(attrs, "channel_id", rc.channelId());
@@ -173,10 +169,9 @@ abstract class JumpChain implements JumpResolver {
         ev.setIpHash(ipHash);
         ev.setUserAgent(header(request, "User-Agent"));
         ev.setReferer(header(request, "Referer"));
-        // M2-32：device_type 落容器、os 落设备大类（词汇表与 route 条件值同源，见 DESIGN 4.2）。
-        // 认不出一律写 unknown 而不是空串：空串的意思是"这列没填"（M1 的历史行就是那样），
-        // unknown 的意思是"填了但认不出"；至于是"没带 UA"还是"带了但没匹配上"，看 user_agent 是否为空。
-        // 分类在 resolve() 里就做好了并传进来——跳转路径现在是被测出的瓶颈，不在这儿扫第二遍 UA。
+        // device_type 落容器、os 落设备大类，词汇表与 route 条件值同源。
+        // 认不出写 unknown 而不是空串：空串是"这列没填"，unknown 是"填了但认不出"；
+        // 至于没带 UA 还是带了没匹配上，看 user_agent 是否为空
         ev.setDeviceType(profile.container().key());
         ev.setOs(profile.device().key());
         ev.setProvince("");
@@ -187,11 +182,10 @@ abstract class JumpChain implements JumpResolver {
         ev.setTraceId(traceId);
         ev.setUtmParams(utmParams(request));
         ev.setRiskScore(outcome.score());
-        // M4-02/04：位与分数一起写（位是事实、分数只是加总，分类一律读位——DESIGN 6.4）。
-        // feature_version 带"特征表 + 规则快照"两段版本：没有它，"改过规则"在数据上和没改一样，
-        // M4-05 的热更新与 M4-08 的"关一条规则那一位必须归零"都要靠这列自证。
+        // risk_flags 是事实位、risk_score 只是加总，下游分类一律读位
         ev.setRiskFlags(outcome.flags());
         ev.setIsBot(outcome.bot() ? 1 : 0);
+        // feature_version 带特征表与规则快照两段版本，否则"改过规则"在数据上和没改一样
         ev.setFeatureVersion("ua-" + uaVersion + "+rs-" + outcome.snapshotVersion());
         ev.setTenantId(rc.tenantId());
         return ev;
@@ -234,7 +228,7 @@ abstract class JumpChain implements JumpResolver {
         return decision;
     }
 
-    /** 子类埋点用（比如"规则命中但目标残缺"这种只有子类看得见的情况）。 */
+    /** 子类埋点用：只有子类看得见的情况（比如规则命中但目标残缺）。 */
     protected final void counter(String name, String tag, String value) {
         registry.counter(name, tag, value).increment();
     }

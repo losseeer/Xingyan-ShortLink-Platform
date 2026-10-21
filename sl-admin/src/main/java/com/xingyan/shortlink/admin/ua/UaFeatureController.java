@@ -11,10 +11,9 @@ import java.util.List;
 import java.util.Map;
 
 /**
- * UA 特征表接口（DESIGN 7.2，M4-05）。
+ * UA 特征表接口。
  *
- * <p>与评分规则那组一样<b>不带 X-Tenant-Id</b>：特征表是全局字典，按租户各有一套
- * 会让"为什么这批流量认不出容器"变成一道要问四遍的题。它是运维动作，走直连 8030，
+ * 与评分规则一样不带 X-Tenant-Id：特征表是全局字典，不分租户。它是运维动作，走直连 8030，
  * 不对看板开放（看板只反代 {@code /api/v1/stats/**}）。
  */
 @RestController
@@ -32,7 +31,7 @@ public class UaFeatureController {
         return ApiResponse.ok(Map.of("features", features.list()));
     }
 
-    /** 整体替换：一次请求描述"以后应该是哪几行"，没提交的就是删掉（同路由规则、同评分规则）。 */
+    /** 整体替换：一次请求提交全量目标行，未提交的删除（与路由规则、评分规则同语义）。 */
     @PutMapping("/features")
     public Map<String, Object> replace(@RequestBody Request req) {
         return ApiResponse.ok(features.replaceAll(req.features()));

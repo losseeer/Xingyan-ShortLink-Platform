@@ -7,9 +7,8 @@ import java.util.Set;
 import java.util.regex.Pattern;
 
 /**
- * origin_url / target_url 准入校验（DESIGN 9.2）：
- * 强制 https、禁 userinfo、禁显式端口、禁 IP/localhost 字面量、域名白名单
- * （精确域或 ".example.test" 前缀条目含子域）。命中拒绝原因返回文本，通过返回 null。
+ * origin_url / target_url 准入校验：强制 https、禁 userinfo、禁显式端口、禁 IP/localhost 字面量、
+ * 域名白名单（精确域，或以 "." 开头的条目含其子域）。命中返回拒绝原因，通过返回 null。
  */
 public final class UrlAdmissionChecker {
 

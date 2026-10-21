@@ -14,13 +14,11 @@ import java.time.Duration;
 import java.util.List;
 
 /**
- * 路由缓存回写 + 失效广播（DESIGN 8.4「失效缓存」那一半，M3-02）。管理面的两条发布路径——
- * {@code LinkService} 的直写与 {@code OutboxSyncService} 的补偿——都从这里出去，
- * 于是"改完配置"在两个 jump 实例上的收敛时间不再是 30s（那只是丢广播时的兜底）。
+ * 路由缓存回写 + 失效广播。管理面两条发布路径——{@code LinkService} 直写与 {@code OutboxSyncService} 补偿——
+ * 都从这里出去，改完配置后各 jump 实例靠广播收敛，30s 本地 TTL 只是丢广播时的兜底。
  *
- * <p>两个动作的失败处理刻意不同：缓存条件写失败要<b>抛穿</b>（直写路径会留下 status=0 的事件、
- * 同步器会重来），而广播失败<b>不抛穿</b>——数据已经在 link_route 与 L2 里了，为一条通知把已成功的
- * 写判成失败，只会让补偿链路反复重放同一件事。
+ * 两个动作失败处理不同：缓存条件写失败需向上抛出（直写路径留下 status=0 事件，同步器会重试）；
+ * 广播失败不抛出——数据已在 link_route 与 L2，为一条通知把已成功的写判成失败只会让补偿链路反复重放。
  */
 @Component
 public class RouteCachePublisher {
@@ -42,11 +40,11 @@ public class RouteCachePublisher {
     }
 
     /**
-     * 按 version 守卫写 L2（只允许把缓存变得更新），写动了才广播让各实例清 L1。
-     * TTL 带随机抖动：同批创建/同一轮补偿的链接如果同一时刻过期，就会同一时刻一起打穿到 DB。
+     * 按 version 守卫写 L2（只允许变得更新），写动了才广播让各实例清 L1。
+     * TTL 带随机抖动：同批创建或同一轮补偿的链接若同时过期，会同时击穿到 DB。
      *
-     * @return 缓存是否真的变了。返回 false（守卫挡下、值本来就等于要写的）时不发广播——
-     *         重放历史积压时绝大多数事件都属于这一类，为它们各发一条通知只会让两个 jump 实例白清一遍缓存。
+     * @return 缓存是否真的变了。false（被守卫挡下或值本就相同）时不广播——
+     *         重放积压时多数事件属此类，为它们各发一条通知只会让各实例清一遍无用缓存。
      */
     public boolean publish(String code, String routeJson, long version) {
         Duration ttl = TTL_BASE.plusMinutes(random.nextInt(TTL_JITTER_MINUTES));

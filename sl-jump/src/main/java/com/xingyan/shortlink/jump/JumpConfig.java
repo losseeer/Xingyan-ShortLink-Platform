@@ -16,16 +16,15 @@ import java.util.List;
 @EnableConfigurationProperties(JumpConfig.UaProperties.class)
 public class JumpConfig {
 
-    /** xy_click_id 生成（与 admin 各自独立节点号，SecureRandom 取，冲突概率可忽略）。 */
+    /** xy_click_id 生成：节点号用 SecureRandom 取，与 admin 冲突概率可忽略。 */
     @Bean
     SnowflakeIdGenerator snowflakeIdGenerator() {
         return new SnowflakeIdGenerator();
     }
 
     /**
-     * UA 特征表（M2-32，DESIGN 6.2「特征表自维护 + 配置加载」）。
-     * 表只在 {@code application.yml} 里有一份，代码里不留默认值——留了就变成"改配置没生效，
-     * 因为实际跑的是代码里那份"，而这句话在启动日志里看不出来。
+     * UA 特征表只在 {@code application.yml} 里配一份，代码不留默认值，
+     * 否则改配置不生效且启动日志看不出来。
      */
     @ConfigurationProperties(prefix = "xsl.jump.ua")
     public record UaProperties(List<UaFeature> containers, List<UaFeature> devices) {
@@ -33,12 +32,12 @@ public class JumpConfig {
 
     @Bean
     UaClassifier uaClassifier(UaProperties props) {
-        // 表的合法性（key 在词汇表里、token 非空、不重复）由 UaClassifier 构造时校验：
-        // 配错要在这里炸掉让服务起不来，而不是上线后一条路由规则静默不命中
+        // key 在词汇表内、token 非空、不重复由 UaClassifier 构造时校验：
+        // 配错就让服务起不来，而不是上线后路由规则静默不命中
         return new UaClassifier(props.containers(), props.devices());
     }
 
-    /** 行为评分的阈值（DESIGN 5.3 第 3 层的 40 分）。规则本身在 xsl_base.risk_rule 里，不在这里。 */
+    /** 行为评分判定阈值；规则内容在 xsl_base.risk_rule，不在配置里。 */
     @Bean
     com.xingyan.shortlink.jump.risk.RiskScorer riskScorer(
             @org.springframework.beans.factory.annotation.Value("${xsl.jump.risk.is-bot-threshold:40}") int isBotThreshold) {

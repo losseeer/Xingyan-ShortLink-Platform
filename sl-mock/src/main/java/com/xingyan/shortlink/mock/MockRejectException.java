@@ -4,10 +4,8 @@ import com.xingyan.shortlink.common.error.ErrorCode;
 import org.springframework.http.HttpStatus;
 
 /**
- * mock 侧的拒收信号：带着该返回的状态码与错误码，由控制层翻成响应体（坏数据不落到台账/订单表里）。
- *
- * <p>放模块根包而不是某个 feature 包，是因为回传（M3-03）与订单（M3-04）两条入口都要用它——
- * 一条"哪个包在用"的依赖方向不该存在，拒收就是拒收。
+ * mock 侧拒收信号：由控制层翻成响应体，被拒数据不入台账或订单表。
+ * 位于模块根包，回传与订单两条入口共用。
  */
 public class MockRejectException extends RuntimeException {
 

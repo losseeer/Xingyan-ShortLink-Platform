@@ -26,18 +26,12 @@ import java.util.Locale;
 import java.util.Optional;
 
 /**
- * 一级决策（DESIGN 6.2，M2-33）：按 {@code route_json.rules} 的 priority 升序取<b>首条命中</b>，
- * 全不命中就落 {@code origin_url}（与 {@code direct302} 同形，不是错误）。
+ * 一级决策（{@code xsl.jump.mode=dynamic}，默认）：按 {@code route_json.rules} 的 priority 升序取首条命中，
+ * 全不命中则落 {@code origin_url}。
  *
- * <p>各维度的判定口径（写在 DESIGN 里，这里逐条对应）：
- * <ul>
- *   <li>{@code ua_container}/{@code device} 比的是 {@link UaClassifier} 出来的 key，
- *       与 {@code click_event.device_type/os} 同一套串；</li>
- *   <li>{@code geo_province} <b>恒不匹配</b>——没有离线地理库之前它是"未知事实"，
- *       让它恒假比让它"看起来能用"诚实；</li>
- *   <li>{@code time_window} 判日期区间、含首尾、以服务端时钟为准；</li>
- *   <li>{@code default} 恒真；不认识的维度一律不匹配（新快照形状不该被当成命中）。</li>
- * </ul>
+ * 判定口径：{@code ua_container}/{@code device} 比 {@link UaClassifier} 出的 key，与事件里的
+ * {@code device_type/os} 同一套串；{@code geo_province} 无地理库时恒不匹配；
+ * {@code time_window} 判日期区间含首尾、以服务端时钟为准；{@code default} 恒真；未知维度一律不匹配。
  */
 @Service
 @ConditionalOnProperty(name = "xsl.jump.mode", havingValue = "dynamic", matchIfMissing = true)
@@ -61,7 +55,7 @@ public class DynamicRouteResolver extends JumpChain {
                 features, urlLinkProvider, risk, ipSalt, Clock.systemDefaultZone());
     }
 
-    /** 固定 Clock 的那份给单测用：time_window 的边界判定不能依赖跑测试那天是几号。 */
+    /** 注入固定 Clock 供测试：time_window 的边界判定不能依赖当天日期。 */
     DynamicRouteResolver(RouteRepository routes,
                          AccessCounter accessCounter,
                          RateLimiter rateLimiter,
@@ -82,9 +76,8 @@ public class DynamicRouteResolver extends JumpChain {
     @Override
     protected Target chooseTarget(RouteConfig rc, UaClassifier.Profile profile) {
         List<RouteRule> rules = rc.rulesOrEmpty();
-        // "首条生效"由 priority 决定，不是由数组顺序决定。管理面写出的编译产物确实是升序的，
-        // 但数据面读到的快照不一定：M3 的 outbox 补偿、手工修数据、校验器上线前写的旧行都可能乱序，
-        // 而顺序错了不会报错——只会让一条规则永远轮不到、另一条提前生效。
+        // 生效顺序由 priority 决定，快照里的数组顺序不保证：
+        // 顺序错了不会报错，只会让某条规则永远轮不到、另一条提前生效
         if (rules.size() > 1) {
             rules = rules.stream().sorted(java.util.Comparator.comparingInt(RouteRule::priority)).toList();
         }
@@ -96,8 +89,7 @@ public class DynamicRouteResolver extends JumpChain {
             if (target.isPresent()) {
                 return target.get();
             }
-            // 命中了但目标残缺（旧快照、或有人绕过管理面直接写库）：继续找下一条，
-            // 而不是返回一个"跳去 null"的响应——那种响应在浏览器里是白屏，排查成本比计数器高得多
+            // 命中但目标残缺：跳过这条继续找，而不是返回跳向空地址的响应
             counter("xsl_jump_route_rule_unusable_total", "type", nullToEmpty(rule.targetType()));
         }
         return Target.h5(rc.originUrl());
@@ -145,7 +137,7 @@ public class DynamicRouteResolver extends JumpChain {
         }
     }
 
-    /** 值形如 {@code ["2026-09-20","2026-09-30"]}（DESIGN 6.2：通用三元组不为某个维度加列）。 */
+    /** 值形如 {@code ["2026-09-20","2026-09-30"]}，时间区间塞在通用三元组的值里，不单独加列。 */
     private static String[] splitRange(String raw) {
         String trimmed = nullToEmpty(raw).trim();
         if (!trimmed.startsWith("[") || !trimmed.endsWith("]")) {
@@ -163,8 +155,8 @@ public class DynamicRouteResolver extends JumpChain {
     }
 
     /**
-     * 规则 → 目标。管理面校验器保证过形状，但快照可能是校验器上线前写的，所以这里仍要判空：
-     * 判不过就返回 empty，由调用方决定"跳过这条"。
+     * 规则 → 目标。快照里的形状不完全可信，这里仍要逐字段判空：
+     * 判不过返回 empty，由调用方跳过这条规则。
      */
     private static Optional<Target> compile(RouteRule rule) {
         Optional<TargetKind> kind = Target.kindOf(rule.targetType());
@@ -180,7 +172,7 @@ public class DynamicRouteResolver extends JumpChain {
                     : Optional.of(new Target(TargetKind.INTERMEDIATE, url, null, null, null));
             case APP_SCHEME -> scheme == null || fallback == null ? Optional.empty()
                     : Optional.of(new Target(TargetKind.APP_SCHEME, null, scheme, fallback, null));
-            // wx_urllink：scheme_url 位存小程序 path（M2-31 的口径），target_url 是取不到链接时的引导
+            // wx_urllink：scheme_url 位存小程序 path，target_url 是取不到链接时的引导页
             case WX_URLLINK -> url == null || scheme == null ? Optional.empty()
                     : Optional.of(new Target(TargetKind.WX_URLLINK, url, null, null, scheme));
         };

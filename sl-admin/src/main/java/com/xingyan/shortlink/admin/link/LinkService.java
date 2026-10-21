@@ -27,11 +27,11 @@ import java.util.Set;
 import java.util.regex.Pattern;
 
 /**
- * 短链生成/查询/更新（DESIGN 5.1、7.2、8.4、6.4 越权防护）。
- * 一致性口径：short_link+outbox 同一本地事务（同 tenant_id 分片，见 LinkTxWriter）；
- * link_route+code_tenant_index 按 short_code 分片轴，主事务提交后同步补写，
- * 失败留 outbox(status=0) 由 {@code OutboxSyncService} 补偿重放（DESIGN 8.4，M3-02）。
- * 短码唯一性：Redis SETNX 第一道防线 + code_tenant_index/link_route 主键兜底。
+ * 短链生成/查询/更新。
+ * 一致性：short_link+outbox 同一本地事务（tenant_id 轴，见 LinkTxWriter）；
+ * link_route+code_tenant_index（short_code 轴）在主事务提交后同步补写，
+ * 失败留在 outbox(status=0) 由 OutboxSyncService 补偿重放。
+ * 短码唯一性：Redis SETNX 第一道防线，code_tenant_index/link_route 主键兜底。
  */
 @Service
 public class LinkService {
@@ -40,7 +40,7 @@ public class LinkService {
     private static final Pattern CODE_PATTERN = Pattern.compile("^[0-9a-zA-Z]{4,12}$");
     private static final Set<String> RESERVED_WORDS =
             Set.of("api", "admin", "s", "health", "static", "login", "logout", "internal", "stats", "metrics", "assets", "www", "favicon");
-    /** 创建时的路由版本：{@code link_route} 的 INSERT 与缓存回写都取它，两处必须一致。 */
+    /** 创建时的路由版本，link_route 的 INSERT 与缓存发布必须取同一个值。 */
     private static final long INITIAL_ROUTE_VERSION = 1;
     private static final int MAX_CODE_RETRIES = 3;
 
@@ -101,8 +101,7 @@ public class LinkService {
                     "expire_time must be in the future");
         }
 
-        // 规则先校验+编译：非法即 400 且<b>不占码</b>（在 allocateCode 之前，否则会留下 Redis  CLAIM 与池码），
-        // 编译出的有序列表同时进 route_json（数据面读取源）与 route_rule 行（行式真源）
+        // 规则先校验+编译再占码：非法即 400 且不留 Redis 占码与池码；编译结果同时进 route_json 与 route_rule
         List<RouteRule> compiledRules = ruleService.validateAndCompile(req.rules());
         String code = allocateCode(req.shortCode());
         long id = idGenerator.nextId();
@@ -123,7 +122,7 @@ public class LinkService {
             routeCache.publish(code, routeJson, INITIAL_ROUTE_VERSION);
             consumeFromPool(code);
         } catch (RuntimeException e) {
-            // 主事务已提交：路由/索引同步失败留 outbox(status=0) 待补偿；M1 如实上抛
+            // 主事务已提交，补偿记录已随事务落库，照常上抛
             log.error("[link] 路由同步失败，outbox 待补偿 code={} tenant={}", code, tenantId, e);
             throw e;
         }
@@ -183,8 +182,7 @@ public class LinkService {
         int status = req.status() != null ? req.status() : ((Number) current.get("status")).intValue();
 
         long version = nextRouteVersion(code);
-        // PATCH 只改元数据时，已存在的规则必须原样带进新快照：route_json 是数据面唯一读取源，
-        // 编译时漏掉 rules 就等于"改了个过期时间，规则被静默清空"。
+        // PATCH 只改元数据，已有规则必须原样进新快照：route_json 是数据面唯一读取源，漏掉等于规则被清空
         List<RouteRule> existing = ruleService.load(tenantId, code);
         RouteConfig snapshot = new RouteConfig((String) current.get("origin_url"), tenantId,
                 ((Number) current.get("redirect_type")).intValue(), expireTime, accessLimit, status, version,
@@ -208,9 +206,8 @@ public class LinkService {
     }
 
     /**
-     * PUT /links/{code}/rules：整体替换规则并重新编译快照（DESIGN 6.2 双轨）。
-     * 行式真源与编译产物在同一事务里改，缓存与 {@code link_route} 随后同步——
-     * 与 PATCH 元数据走的是同一条发布路径（version 递增、Pub/Sub 由 M3 补）。
+     * 整体替换规则并重新编译快照：行式真源与编译产物同事务更新，再同步 link_route 与缓存，
+     * 与 PATCH 元数据走同一条发布路径（version 递增）。
      */
     public Map<String, Object> updateRules(long tenantId, String code, List<RouteRule> incoming) {
         requireOwnership(tenantId, code);
@@ -241,7 +238,7 @@ public class LinkService {
         return data;
     }
 
-    /** 归属反查（DESIGN 6.4）：code_tenant_index 命中且租户一致才放行 */
+    /** 归属反查：code_tenant_index 命中且租户一致才放行 */
     void requireOwnership(long tenantId, String code) {
         List<Long> owners = jdbc.queryForList(
                 "SELECT tenant_id FROM code_tenant_index WHERE short_code = ?", Long.class, code);
@@ -293,7 +290,7 @@ public class LinkService {
         redis.delete("sl:code:" + code);
     }
 
-    /** route+index 同 short_code 分片轴：同库单次往返序列完成 */
+    /** route 与 index 同在 short_code 分片轴，同库完成 */
     private void insertRouteAndIndex(String code, long tenantId, String routeJson) {
         jdbc.update("INSERT INTO link_route (short_code, route_json, version) VALUES (?, CAST(? AS JSON), ?)",
                 code, routeJson, INITIAL_ROUTE_VERSION);
@@ -310,8 +307,7 @@ public class LinkService {
     }
 
     private String shortUrl(String code) {
-        // 生效域来自 domain_pool（DESIGN 9.5，M3-10）：切域之后新建的链接就换域，
-        // 而存量码照旧在三个域上都能跳——code 与域无绑定这条纪律不能因为换域被破
+        // 生效域只影响新建链接；短码与域名不绑定，存量码在任意域都能跳
         return "https://" + domains.effective() + "/" + code;
     }
 
@@ -319,7 +315,7 @@ public class LinkService {
         return s == null || s.isBlank();
     }
 
-    /** 频控阈值（DESIGN 5.3 第 2 层）：null = 用 jump 的全局默认；给了就必须是正数。 */
+    /** 频控阈值：null 表示用跳转侧全局默认，给了必须是正数。 */
     private static void validateRateLimit(Integer rateLimitPerMinute) {
         if (rateLimitPerMinute != null && rateLimitPerMinute <= 0) {
             throw new BizException(ErrorCode.VALIDATION_FAILED, HttpStatus.BAD_REQUEST,

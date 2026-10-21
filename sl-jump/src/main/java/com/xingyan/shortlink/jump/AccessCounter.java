@@ -14,19 +14,8 @@ import java.util.List;
 import java.util.Map;
 
 /**
- * access_limit 剩余次数原子扣减（DESIGN 4.3 {@code sl:cnt:{code}}、8.4 一致性口径）。
- *
- * <p>M2-12 补的是"键没了怎么办"。M1 版在键缺失时直接按配置的上限重新播种，等于
- * Redis 一旦丢数据（ flush / 主从切换 / 换实例），配额就被清零重来 —— 超放。现在：
- * <ol>
- *   <li>热路径不变：一次 EVAL，键在就 {@code DECR}；</li>
- *   <li>键不在且调用方没给种子 → 脚本返回 {@code -2}，调用方去读 {@code link_route.access_used}
- *       快照（管理面每分钟从 Redis 权威值回写），按 {@code 上限 − 已用 − 保守缓冲} 重新播种；</li>
- *   <li>缓冲要覆盖一个对账周期内已发生但未进快照的扣减量，方向是"宁可少放不可超放"。</li>
- * </ol>
- *
- * <p>Redis 完全不可用时仍然放行（{@code degraded_allow} 指标可查）：DESIGN 8.3 明确
- * "Redis 挂 → 跳转成功率不跌零"，配额保证让位于可用性，这条取舍写在注释里而不是藏在代码里。
+ * access_limit 剩余次数原子扣减，键 {@code sl:cnt:{code}}。
+ * Lua 返回 {@code -1} 表示配额耗尽，{@code -2} 表示键缺失、需要按快照重建。
  */
 @Component
 public class AccessCounter {
@@ -70,7 +59,7 @@ public class AccessCounter {
     public boolean tryConsume(String code, int accessLimit) {
         Long remain = execute(code, -1);
         if (remain == null) {
-            return true;                       // Redis 不可用 → 放行（8.3），不让配额组件把跳转打死
+            return true;                       // Redis 不可用时放行：可用性优先，配额组件不能拦停跳转
         }
         if (remain == SEEDED_BY_CALLER_MISSING) {
             remain = execute(code, seedFromSnapshot(code, accessLimit));
@@ -90,17 +79,10 @@ public class AccessCounter {
     }
 
     /**
-     * 冷重建的初值：{@code 上限 − 快照已用 − 缓冲}，下限 0。
-     *
-     * <p><b>"键不存在"有两种</b>：从没被点过的新链接（没有需要保护的历史，该给满额），
-     * 与计数器丢了（必须按快照收口）。区分信号是 {@code access_used_at}：对账只在 Redis 键
-     * 存在时回写，所以它是 NULL 就意味着这条链接从没消耗过配额。<br>
-     * 这个区分是 accept-m2-13 的 D1 抓出来的——之前把两者混为一谈，结果<b>每条新链接的首击
-     * 都要被扣掉一个缓冲</b>（配额 50 实测只剩 35 可用）。
-     *
-     * <p>缓冲本身是绝对次数口径（默认 100，按链接峰值调：它要盖住"已扣但还没进快照"的量，
-     * 最长一个对账周期），但再被<b>剩余额度的 1/4</b> 封顶——否则 {@code access_limit=5} 这类
-     * 小配额链接一旦在尾段重建就会被直接打死（把"少放"做成了"拒服"）。
+     * 冷重建初值：{@code 上限 − 快照已用 − 缓冲}，下限 0。
+     * 快照来自 {@code link_route.access_used}，由管理面周期性从 Redis 权威值回写。
+     * 缓冲覆盖"已扣但还没进快照"的量，方向是宁可少放不可超放；
+     * 小配额时再按剩余额度的 1/4 封顶，避免重建后直接拒服。
      */
     private int seedFromSnapshot(String code, int accessLimit) {
         Map<String, Object> row;
@@ -113,7 +95,7 @@ public class AccessCounter {
             row = null;
         }
         if (row == null || row.get("access_used_at") == null) {
-            return accessLimit;          // 没有历史可保护：新链接（或快照读不到）按满额
+            return accessLimit;          // access_used_at 为 NULL 即从未消耗过配额（或快照读不到），按满额
         }
         int used = ((Number) row.get("access_used")).intValue();
         int remaining = Math.max(accessLimit - used, 0);

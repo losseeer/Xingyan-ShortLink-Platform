@@ -28,12 +28,8 @@ import java.util.List;
 import java.util.Map;
 
 /**
- * mock 宣发平台的入口（DESIGN 7.3，M3-03）。
- *
- * <p>写侧 {@code POST /batches} 要过 HMAC 验签 + 时间戳窗口；<b>刻意不查 nonce</b>：同一批内容重投
- * 会被 {@code batch_id} 幂等吸收，再养一张 nonce 表只是多一份要清理的状态（口径见 7.3 ④）。
- * 读侧两个 GET 是给 M3-04 的对账脚本取数用的，不鉴权——这个服务只绑本机与 compose 内网、
- * 也不持有任何明细数据，读到的是聚合值。
+ * 归因回传入口。写侧 POST /batches 走 HMAC 验签加时间戳窗口，不查 nonce——同批内容重投由 batch_id 幂等吸收。
+ * 读侧 GET 供对账取数，不鉴权：服务仅绑本机与内网，只含聚合值。
  */
 @RestController
 @RequestMapping("/mock/attribution")
@@ -67,8 +63,7 @@ public class MockAttributionController {
             @RequestHeader(value = HmacSigner.HEADER_TIMESTAMP, required = false) String timestamp,
             @RequestHeader(value = HmacSigner.HEADER_NONCE, required = false) String nonce,
             @RequestHeader(value = HmacSigner.HEADER_SIGNATURE, required = false) String signature) {
-        // 签名覆盖 method + path + ts + nonce + sha256(body)：body 用收到的原始字节算，
-        // 解析再序列化一次会得到不同的字节串（键序、空格都可能变），签名就会永久对不上。
+        // body 必须用收到的原始字节：重新序列化会改键序与空格，签名永远对不上
         MockSignature.Result verified = MockSignature.verify(apiKey, key, timestamp, nonce, signature,
                 request.getMethod(), request.getRequestURI(), raw, System.currentTimeMillis());
         if (!verified.ok()) {
@@ -99,7 +94,7 @@ public class MockAttributionController {
         return ResponseEntity.status(HttpStatus.OK).body(ApiResponse.ok(data));
     }
 
-    /** 台账（一个批次一行）：对账时要能回答"你到底收到了哪几批"。 */
+    /** 台账：一批一行，供对账查询已收到哪些批次。 */
     @GetMapping("/batches")
     public Map<String, Object> batches(@RequestParam(name = "limit", defaultValue = "50") int limit) {
         List<Map<String, Object>> rows = jdbc.queryForList(
@@ -109,7 +104,7 @@ public class MockAttributionController {
         return ApiResponse.ok(rows);
     }
 
-    /** 按桶的归因统计（发送端推来的最终值，已按桶覆盖）。 */
+    /** 归因统计：发送端推来的最终值，按桶覆盖后的结果。 */
     @GetMapping("/stats")
     public Map<String, Object> stats(@RequestParam(name = "from", required = false) String from,
                                      @RequestParam(name = "to", required = false) String to,
@@ -138,7 +133,7 @@ public class MockAttributionController {
         return ApiResponse.ok(jdbc.queryForList(sql.toString(), args.toArray()));
     }
 
-    /** 校验和 / batch_id / 窗口不合法都从这里出去：400 且台账里不会留下这一批。 */
+    /** 校验和 / batch_id / 窗口不合法的统一出口：400，不入台账。 */
     @ExceptionHandler(MockRejectException.class)
     public ResponseEntity<Map<String, Object>> onReject(MockRejectException e) {
         String reason = e.getMessage() == null ? "" : e.getMessage();

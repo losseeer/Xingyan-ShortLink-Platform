@@ -4,15 +4,10 @@ import com.zaxxer.hikari.HikariConfig;
 import com.zaxxer.hikari.HikariDataSource;
 
 /**
- * 连 {@code xsl_base} 字典库的那份连接配方（DESIGN 4.1：字典库不分片，与 tenant/domain_pool/risk_rule 同库）。
- *
- * <p><b>为什么不注册成 Spring bean</b>：Boot 的 {@code JdbcTemplateAutoConfiguration} 一看见容器里有
- * {@code JdbcOperations} 就退让，那样分片主库（ShardingSphere）的 JdbcTemplate 反而会消失，
- * 整个管理面起不来。所以这里只交出 DataSource，由调用方各自 {@code new JdbcTemplate(ds)} 持有。
- *
- * <p>为什么把配方抽出来而不是各写一份：{@code connectionTimeout} 从默认 30s 压到 1.5s 这条
- * 是 M3-10 用一次 30.3s 的活体测试换来的（默认值会把"读一次字典"变成把业务请求拖住 30 秒）。
- * 抄第二份的时候最容易漏的就是这一行，而漏了以后症状是"偶发变慢"，不是报错。
+ * xsl_base 字典库（不分片，含 tenant/domain_pool/risk_rule）的连接配方，域名池与风险规则共用。
+ * DataSource 刻意不注册为 bean：容器里出现 JdbcOperations 会让 Boot 放弃分片主库的 JdbcTemplate，
+ * 管理面起不来；调用方各自 new JdbcTemplate(ds) 持有。
+ * connectionTimeout 压到 1500ms，避免读字典失败时把请求拖满默认 30s；复制配方时勿丢这行。
  */
 public final class XslBase {
 
@@ -30,7 +25,7 @@ public final class XslBase {
         cfg.setMaximumPoolSize(2);
         cfg.setMinimumIdle(0);
         cfg.setConnectionTimeout(1500);
-        // 字典库暂时不可达不该让管理面起不来：连接失败留给第一次读时兜底
+        // 字典库暂不可达不阻止启动：连接失败交由首次读兜底
         cfg.setInitializationFailTimeout(-1);
         return new HikariDataSource(cfg);
     }

@@ -9,15 +9,13 @@ import java.util.List;
 import java.util.Locale;
 
 /**
- * 行为评分（DESIGN 5.3 第 3 层，M4-04）。纯函数、不碰 IO，所以它能被单测覆盖到每一条分支。
+ * 行为评分。纯函数、不碰 IO，每条分支都能被单测覆盖。
  *
- * <p><b>位与分数是两件事</b>（6.4 的整段论证）：位回答"发生了什么事实"，分数只是这些事实的加总，
- * 用于展示与排序。判定 {@code is_bot} 看分数阈值（那是配置项），而看板分类看位——
- * 反过来（拿 {@code score >= 25} 当"被拦下"）就是本期在拆的那个隐式前提。
+ * 位与分数是两件事：位回答"发生了什么事实"，分数只是这些事实的加总，用于展示与排序。
+ * {@code is_bot} 看分数阈值，看板分类看位；反过来拿分数当"被拦下"是错的。
  *
- * <p><b>bit0 不归本类管</b>：被频控拦下是第 2 层的事实，{@link JumpChain} 直接置位。
- * 如果它由规则表的 {@code enabled} 决定，那么改一行配置就能让"这一击被拦过"这件事从数据里消失，
- * 那是最坏的静默——所以规则表只管超频贡献多少分，不管这个事实存不存在。
+ * bit0 不归本类管：被频控拦下由 {@code JumpChain} 直接置位。若让它跟规则表的 {@code enabled} 挂钩，
+ * 改一行配置就能让"这一击被拦过"从数据里消失。所以规则表只管超频贡献多少分。
  */
 public final class RiskScorer {
 
@@ -38,7 +36,7 @@ public final class RiskScorer {
         String ua = userAgent == null ? "" : userAgent.toLowerCase(Locale.ROOT);
         for (RiskRule rule : snapshot.rules()) {
             boolean hit = switch (rule.type()) {
-                // 超频：判定在第 2 层已经做完了，这里只负责"它值多少分"
+                // 超频判定已在频控环节完成，这里只算它贡献多少分
                 case RATE_OVER -> rateLimited;
                 case UA_HEADLESS -> containsAny(ua, rule.matchValues());
                 case REFERER_ABSENT -> referer == null || referer.isBlank();
@@ -51,7 +49,7 @@ public final class RiskScorer {
             score += rule.score();
         }
         if (rateLimited) {
-            flags |= RiskRuleType.RATE_OVER.bit();      // 事实位，与 enabled/分数无关
+            flags |= RiskRuleType.RATE_OVER.bit();      // 事实位，与规则 enabled、分值无关
         }
         int capped = Math.min(score, RiskContract.SCORE_CAP);
         return new Outcome(capped, flags, capped >= isBotThreshold, snapshot.version());
@@ -66,10 +64,7 @@ public final class RiskScorer {
         return false;
     }
 
-    /**
-     * CIDR 逐条现算而不预先编译：一条链接一次点击最多四段，解析成本可以忽略，
-     * 而"快照换来换去都要预编译"会让规则热更新多一处会写错的地方（M4-05 的实测数字支持这个判断）。
-     */
+    /** CIDR 逐条现算不预编译：一次点击最多四段，解析成本可忽略，省掉热更新时的预编译状态。 */
     private static boolean inAnyCidr(String ip, RiskRule rule) {
         if (ip == null || ip.isBlank()) {
             return false;

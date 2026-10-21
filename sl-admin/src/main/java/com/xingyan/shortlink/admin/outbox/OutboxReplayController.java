@@ -9,12 +9,9 @@ import java.util.LinkedHashMap;
 import java.util.Map;
 
 /**
- * outbox 手动补偿（DESIGN 7.2 的 {@code POST /internal/outbox/replay}，M3-02）。
- *
- * <p>刻意<b>不放在 {@code /api/} 前缀下</b>：网关只路由 {@code /api/**}、nginx 只路由
- * {@code /api/**} 与数据面两条，所以这个接口既不经租户 HMAC 也不从对外域名可达——
- * "内部：运维触发"由此是拓扑事实，不是命名约定。它跑的是与定时任务同一份逻辑，
- * 而 version 条件写保证多跑不错、跑不坏，因此不再为它单独造一套凭据。
+ * outbox 手动补偿接口，与定时任务同一份逻辑。
+ * 刻意放在 /api/ 前缀之外：网关与 nginx 只路由 /api/**，不经租户 HMAC、对外域名不可达，
+ * 内部属性由网络拓扑保证而非命名约定，因此不单独配凭据。
  */
 @RestController
 public class OutboxReplayController {
@@ -26,13 +23,9 @@ public class OutboxReplayController {
     }
 
     /**
-     * {@code ?short_code=xxx} 只补那一条链接（大批积压时不必等整批扫到）；不带参数就是整轮补偿，
-     * 与定时任务做的是同一件事。
-     */
-    /**
-     * {@code ?includeDead=true} 会把 {@code status=2} 的死信一起捞（M5-05）；不带就只做常规补偿。
-     * 默认关是刻意的：死信的存在本身就意味着"上一次跑到这儿失败了"，自动把它捞起来会让一条坏 payload
-     * 重新占满整批额度，而那正是置 2 要防的事。要捞必须由人点名。
+     * ?short_code=xxx 只补该链接，不带则整轮补偿，与定时任务同逻辑。
+     * ?includeDead=true 才捞 status=2 死信，默认关闭：死信此前已失败过，
+     * 自动重放会让坏 payload 反复占批次额度，必须由人工点名开启。
      */
     @PostMapping("/internal/outbox/replay")
     public Map<String, Object> replay(@RequestParam(name = "short_code", required = false) String shortCode,

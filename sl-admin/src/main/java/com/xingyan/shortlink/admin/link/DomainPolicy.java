@@ -12,31 +12,19 @@ import org.springframework.stereotype.Component;
 import java.util.List;
 
 /**
- * 生效域名的来源：`xsl_base.domain_pool`（DESIGN 9.5，M3-10）。
- *
- * <p>9.5 那句话此前是"表与切换机制完整实现"，而真实情况只有表——生效域是一个环境变量，没有一行代码读那张表。
- * 这里补的就是"读表选域"这一半：{@code status=0 → weight DESC → domain ASC}。
- * 平手必须按域名字典序排死：seed 里三个域 weight 都是 100，不定死的话"现在生效的是哪个域"就是随机事件，
- * 演练无法断言，而一条被随机选中的域名出了问题，运维连"它什么时候开始生效"都答不上来。
- *
- * <p><b>为什么单开一条 JDBC 连接而不走 ShardingSphere</b>：{@code xsl_base} 是不分片的字典库
- * （{@code tenant}/{@code domain_pool} 都在里面），把它塞进分片规则只是给一张三行的表加一层路由；
- * 而 ShardingSphere 的 {@code ds0/ds1} 各自只连 {@code xsl_00/xsl_01}，跨库限定名能不能透传取决于它内部的
- * schema 解析——为一件不需要分片的事去验证那条路径不划算。sl-mock 的独立库是同一个先例。
- * 数据源<b>刻意不注册成 bean</b>：Boot 的 {@code JdbcTemplateAutoConfiguration} 一见容器里有
- * {@code JdbcOperations} 就退让，那样分片主库的 JdbcTemplate 反而会消失，全管理面跟着起不来。
- *
- * <p>读不到就退回环境变量并**计数**：静默退回会让"封禁切换"看起来生效了其实没有，
- * 那是这里最坏的失败形态（{@code xsl_domain_pool_total{result=fallback}}）。
+ * 生效域名来自 xsl_base.domain_pool（字典库）。
+ * 走独立 JDBC 连接而不经过 ShardingSphere：xsl_base 不分片；DataSource 刻意不注册为 bean，原因见 XslBase。
+ * 读表失败退回 base-domain 环境变量并计数（result=fallback），静默退回会掩盖切换未生效。
  */
 @Component
 public class DomainPolicy {
 
     private static final Logger log = LoggerFactory.getLogger(DomainPolicy.class);
+    // 平手按 domain ASC 定死：weight 相同时生效域不能是随机值，否则切换不可审计
     private static final String SELECT =
             "SELECT domain FROM domain_pool WHERE status = 0 ORDER BY weight DESC, domain ASC LIMIT 1";
 
-    private final HikariDataSource ds;          // 可能为 null：池被关掉时就不建连接
+    private final HikariDataSource ds;          // xsl.domain-pool.enabled=false 时为 null
     private final JdbcTemplate jdbc;
     private final String fallbackDomain;
     private final long ttlMillis;
@@ -56,7 +44,7 @@ public class DomainPolicy {
         this.fallbackDomain = fallbackDomain;
         this.ttlMillis = Math.max(1, refreshSeconds) * 1000L;
         this.registry = registry;
-        this.cached = fallbackDomain;                    // 第一次读之前先有个能用的值，别让创建链接卡在选域上
+        this.cached = fallbackDomain;                    // 初值用兜底域：首次读表前也要能出码
         this.cachedAt = 0L;
         if (!enabled) {
             this.ds = null;
@@ -64,12 +52,12 @@ public class DomainPolicy {
             log.info("[domain] 选域池已关闭（XSL_DOMAIN_POOL=false），生效域固定为 {}", fallbackDomain);
             return;
         }
-        // 连接配方（含"超时压到 1.5s"那条教训）见 XslBase；风险规则那边共用同一份。
+        // 连接配方见 XslBase，与风险规则处共用
         this.ds = XslBase.open(host, port, user, password, "xsl-base-db");
         this.jdbc = new JdbcTemplate(ds);
     }
 
-    /** 当前生效域。TTL 内用缓存——这条路径只在创建链接时走，跳转侧一次数据库往返都不加。 */
+    /** 当前生效域；TTL 内用缓存。仅创建链接路径调用，跳转侧不读库。 */
     public String effective() {
         if (jdbc == null) {
             count("disabled");
@@ -83,8 +71,7 @@ public class DomainPolicy {
         try {
             List<String> rows = jdbc.queryForList(SELECT, String.class);
             if (rows.isEmpty()) {
-                // 表里一个可用域都没有（全被封禁）：这不是"读失败"，退回环境变量继续发码比拒绝创建更糟吗？
-                // 是更糟——发出去的码会落在一个可能已被封的域上。所以照旧兜底但把状态记成 empty_pool 让人看得见。
+                // 无任何可用域（全被封禁）：照旧兜底，但计数记 empty_pool 保持可见
                 count("empty_pool");
                 log.warn("[domain] domain_pool 里没有 status=0 的域，退回配置的生效域 {}（该切域或补池了）", fallbackDomain);
                 touch(fallbackDomain);
@@ -104,7 +91,7 @@ public class DomainPolicy {
         }
     }
 
-    /** 让下一次 effective() 真的去读表（演练与人工切换后用得着，不等 TTL）。 */
+    /** 下一次 effective() 强制读表，不等 TTL；人工切换域后调用。 */
     public void invalidate() {
         cachedAt = 0L;
     }

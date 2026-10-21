@@ -26,17 +26,15 @@ import java.util.List;
 import java.util.Map;
 
 /**
- * ClickHouse HTTP 接口写入（JSONEachRow，零额外驱动依赖，DESIGN 4.2 click_event）。
- * 幂等：ReplacingMergeTree ORDER BY (short_code, click_time, event_id) 消化 Kafka at-least-once 重复。
+ * ClickHouse HTTP 接口写入（JSONEachRow，零额外驱动依赖）。
+ * 幂等：ReplacingMergeTree ORDER BY (short_code, click_time, event_id) 消化 Kafka at-least-once 的重复投递。
  *
- * <p>M2-21 起写入请求带批量语义：一批一行 JSONEachRow 仍是一次 POST，但服务端走
- * {@code async_insert} 把多个小插入合并成一个 part，避免"每批一个 part"造成的 part 风暴
- * （M2-00 归因里 ClickHouse 在负载中吃掉 ~1.3–1.9 核，主要就在 part 合并上）。
+ * <p>批量语义：一批每行一条 JSONEachRow、单次 POST，服务端用 async_insert 把多个小插入合并成一个 part，
+ * 避免每批各生成一个 part。
  *
- * <p><b>{@code wait_for_async_insert} 必须是 1</b>：consumer 是"写入成功才提交 offset"，
- * 若让 POST 先返回、服务端后台再落盘，进程或容器一重启这段数据就既不在 CH 也回不来
- * （offset 已提交），DESIGN 1.3 那条 0.0000% 丢失率就名存实亡。所以这里换的是
- * <em>part 数量与合并开销</em>，不换持久性语义。
+ * <p>{@code wait_for_async_insert} 必须为 1：consumer 写入成功才提交 offset，
+ * 若 POST 先返回、服务端后台再落盘，进程重启会让已提交 offset 的这段数据既不在 ClickHouse 也回不来。
+ * 这里只优化 part 数量与合并开销，不改持久性语义。
  */
 @Component
 public class ClickHouseWriter {
@@ -57,7 +55,7 @@ public class ClickHouseWriter {
     private final Counter rowsWritten;
     private final io.micrometer.core.instrument.Timer postTimer;
 
-    /** 测试/运维用的 4 参构造（不注册指标）。 */
+    /** 测试/运维用构造（不注册指标）。 */
     public ClickHouseWriter(String url, String user, String password, String database) {
         this(url, user, password, database, 10, "", new SimpleMeterRegistry());
     }
@@ -85,7 +83,7 @@ public class ClickHouseWriter {
         this.postTimer = registry.timer("xsl_consumer_ch_post_seconds");
     }
 
-    /** @return 本次 POST 携带的行数（用于"每 5,000 行发了几次 POST"这类归因） */
+    /** @return 本次 POST 写入的行数 */
     public int writeBatch(List<ClickEvent> events) throws IOException, InterruptedException {
         if (events.isEmpty()) return 0;
         StringBuilder body = new StringBuilder("INSERT INTO ").append(database)
@@ -116,17 +114,15 @@ public class ClickHouseWriter {
         return Long.parseLong(scalar(sql));
     }
 
-    /** 单值读（自证与运维用，和 countByCode 同一条认证/超时路径，避免测试里再拼一份 HTTP 客户端）。 */
+    /** 单值读（测试与运维用），与 countByCode 共用认证和超时路径。 */
     public String scalar(String sql) throws IOException, InterruptedException {
         return post(url, sql).trim();
     }
 
     /**
-     * 多行读：JSONEachRow 一行一个对象，回来是列名 → 值的 Map 列表（M3-03 归因回传的聚合走这里）。
-     * SQL 里不要自带 FORMAT——这里补上，两处都有会把结果格式弄成第二个。
-     *
-     * <p>取值请配 {@link #longOf}：ClickHouse 默认把 UInt64 输出成 JSON <b>字符串</b>
-     * （{@code output_format_json_quote_64bit_integers} 默认开），直接强转 Number 会在 count() 这一列上翻车。
+     * 多行读：JSONEachRow 逐行解析为列名 → 值的 Map 列表。
+     * 传入的 SQL 不要自带 FORMAT，此处会追加，两处都写会产生重复 FORMAT。
+     * 数值字段用 {@link #longOf} 取值。
      */
     public List<Map<String, Object>> rows(String sql) throws IOException, InterruptedException {
         String body = post(url, sql + " FORMAT JSONEachRow");
@@ -140,7 +136,8 @@ public class ClickHouseWriter {
         return out;
     }
 
-    /** UInt64 在 JSONEachRow 里是字符串、普通整数是数字，两种都要能读。 */
+    /** ClickHouse 默认把 UInt64 输出成 JSON 字符串（output_format_json_quote_64bit_integers 默认开启），
+     * 普通整数是数字，两种形态都要能读，直接强转 Number 会失败。 */
     public static long longOf(Object value) {
         if (value instanceof Number n) {
             return n.longValue();
@@ -148,7 +145,7 @@ public class ClickHouseWriter {
         return value == null ? 0L : Long.parseLong(value.toString().trim());
     }
 
-    /** 库名（回传任务拼查询要用，避免把 `xsl` 抄第二份到业务代码里）。 */
+    /** 配置里的库名，供调用方拼 SQL，避免业务代码重复硬编码。 */
     public String database() {
         return database;
     }

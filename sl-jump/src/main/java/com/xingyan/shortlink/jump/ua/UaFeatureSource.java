@@ -26,24 +26,14 @@ import java.util.Map;
 import java.util.Set;
 
 /**
- * UA 特征表的快照源（DESIGN 6.2，M4-05）：让"这个串算哪个容器"变成一次运维动作，
- * 而不是改 yml → 重打镜像 → 重启两台 jump。
+ * UA 特征表的快照源：带 TTL 的内存快照 + last-known-good + 失效广播，改分类不必再重打镜像重启。
  *
- * <p>结构与 {@code RiskRuleSource} 同形（带 TTL 的内存快照 + last-known-good + 同一条失效广播），
- * 但**初值不是空表**：进程启动时先拿 {@code application.yml} 那份建好分类器，第一次读库成功才换掉。
- * 这条差别是刻意的——特征表读不到时若退回"空表"，所有流量都判成 {@code unknown}，
- * 动态路由会静默全走 default：症状是"微信流量为 0"，而看起来像运营问题。
- * 规则那边可以"没有规则就没有分数"，特征这边不能"没有特征就没有分类"。
+ * 初值取自 application.yml 而不是空表：字典读不到时退化成空表会把所有流量判成 unknown，
+ * 动态路由静默全走 default。规则可以"没有规则就没有分数"，特征不能"没有特征就没有分类"。
  *
- * <p><b>"配错就起不来"这条约束没有取消，只是搬走了</b>（M2-32 原话依赖的是"特征随进程启动读进来"这个前提，
- * 热更新之后一天里可以改十次，启动时机不再覆盖变更）：
- * 写侧在 {@code UaFeatureService} 里整批校验，key 越出词汇表就 400 且库里一行不动；
- * 读侧遇到认不出的 key（库里可能躺着一条比当前枚举更老的数据）**跳过并计数**，
- * 因为跳转不能因为字典脏了就崩。新增一个类别仍然要动枚举，见 {@link UaFeatureContract}。
- *
- * <p>数据源<b>刻意不注册成 bean</b>（同 {@code DomainPolicy}/{@code RiskRuleSource}）：
- * Boot 的 {@code JdbcTemplateAutoConfiguration} 一见容器里有 {@code JdbcOperations} 就退让，
- * 分片主库那个 JdbcTemplate 反而会消失。连接超时 1.5s，字典库不可达不阻止启动。
+ * 写侧（{@code UaFeatureService}）整批校验，key 越出词汇表就 400 且库里一行不动；
+ * 读侧遇到认不出的 key 跳过并计数——跳转不能因为字典脏了崩掉。新增类别仍要改枚举，见
+ * {@link UaFeatureContract}。
  */
 @Component
 public class UaFeatureSource {
@@ -73,6 +63,8 @@ public class UaFeatureSource {
         this.registry = registry;
         this.current = ymlTable;
         this.ttlMillis = Math.max(1, refreshSeconds) * 1000L;
+        // 数据源刻意不注册成 bean：Boot 的 JdbcTemplateAutoConfiguration 见到容器里有 JdbcOperations
+        // 就退让，分片主库那个 JdbcTemplate 会消失。连接超时 1.5s，字典库不可达不阻止启动。
         HikariConfig cfg = new HikariConfig();
         cfg.setPoolName("xsl-ua-db");
         cfg.setJdbcUrl("jdbc:mysql://" + host + ":" + port + "/xsl_base"
@@ -86,12 +78,12 @@ public class UaFeatureSource {
         cfg.setInitializationFailTimeout(-1);
         this.ds = new HikariDataSource(cfg);
         this.jdbc = new JdbcTemplate(ds);
-        // contended 这一位在构造时就注册（值为 0 也要在 /actuator/prometheus 上读得到）：
-        // 惰性注册会让"从没发生过"与"根本没埋点"长得一模一样，而 DESIGN 8.5 那条规矩要的是前者可分辨。
+        // contended 位在构造时注册，值为 0 也要在 /actuator/prometheus 上读得到：
+        // 惰性注册会让"从没发生过"与"根本没埋点"无法区分
         registry.counter("xsl_jump_ua_snapshot_total", "result", "contended");
     }
 
-    /** 测试用：给一个现成的 JdbcTemplate，跳过连接参数那一套；初值仍是 yml 那份。 */
+    /** 测试用：注入现成的 JdbcTemplate，跳过连接参数；初值仍是外部给的那份。 */
     UaFeatureSource(JdbcTemplate jdbc, int refreshSeconds, UaClassifier initial, MeterRegistry registry) {
         this.ds = null;
         this.jdbc = jdbc;
@@ -100,7 +92,7 @@ public class UaFeatureSource {
         this.ttlMillis = Math.max(1, refreshSeconds) * 1000L;
     }
 
-    /** 测试用：一份永远不变的表，不建任何连接（{@code jdbc == null} 时 {@link #classifier()} 直接回它）。 */
+    /** 测试用：一份永远不变的表，不建连接（{@code jdbc == null} 时 {@link #classifier()} 直接回它）。 */
     public static UaFeatureSource fixed(UaClassifier table, MeterRegistry registry) {
         UaFeatureSource s = new UaFeatureSource(null, 3600, table, registry);
         s.nextLoadAt = Long.MAX_VALUE;
@@ -108,8 +100,8 @@ public class UaFeatureSource {
     }
 
     /**
-     * 当前这份特征表。一次请求只该调一次并把它同时用于分类和 {@code feature_version}——
-     * 取两次可能拿到不同版本，事件里记的就是"没参与这次判定的那一版"（{@code JumpChain} 按这个前提写）。
+     * 当前这份特征表。一次请求只调一次，同时用于分类和 {@code feature_version}：
+     * 调两次可能拿到不同版本，事件里记的就是没参与本次判定的那一版。
      */
     public UaClassifier classifier() {
         if (jdbc == null || System.currentTimeMillis() < nextLoadAt) {
@@ -118,31 +110,25 @@ public class UaFeatureSource {
         return reload();
     }
 
-    /** 收到失效广播时调用：只把下次读取时间提前，不在订阅线程里查库（同 M3-02 那条经验）。 */
+    /** 收到失效广播时调用：只把下次读取时间提前，不在订阅线程里查库。 */
     public void invalidate() {
         nextLoadAt = 0L;
     }
 
     /**
-     * 刷新只用一把**可跳过的锁**，不再把整个方法同步掉（M5-06，评审 F12）。
+     * 刷新用一把可跳过的锁，整个方法不加同步：TTL 到点或收到广播时，只有一个请求线程去查库，
+     * 其余线程拿旧快照立刻返回而不是排队等它——库慢时那会变成一次全实例的延迟尖刺。
      *
-     * <p>原来的 synchronized reload() 意味着：TTL 到点那一次（或收到广播那一次），
-     * <b>有一个请求线程替全实例去查库，其余请求线程排在监视器上等它</b>。库正常时看不出来（几毫秒），
-     * 库一慢就是一次全实例的延迟尖刺——本机把 MySQL 冻住实测，20 个并发请求会整批拖到驱动的
-     * socketTimeout 那一档，而其中 19 个根本不需要等新快照。
-     * <p>语义保持不变：读时刷新 + 广播加速，只是刷新的代价改由<b>抢到锁的那一次请求</b>付，
-     * 别人宁可拿旧一分钟的规则继续判。观测位是 result="contended"：没有它，
-     * "跳过刷新"与"刷新得很快"在指标上长得一样。它和"读不到沿用上一份"(stale) 分开计——
-     * 后者是故障，前者是设计。
+     * 观测位 {@code result="contended"} 记录被跳过的次数，与 {@code stale}（读不到沿用上一份，是故障）
+     * 分开计。
      */
-
     private UaClassifier reload() {
         if (System.currentTimeMillis() < nextLoadAt) {
             return current;
         }
         if (!refreshLock.tryLock()) {
             registry.counter("xsl_jump_ua_snapshot_total", "result", "contended").increment();
-            return current;                        // 别人正在刷：旧快照够用，不在这里排队
+            return current;
         }
         try {
             return doReload();
@@ -169,7 +155,6 @@ public class UaFeatureSource {
         try {
             next = compile(rows);
         } catch (RuntimeException e) {
-            // 编译不出来就继续用旧的：宁可用旧特征判，也不要整条链路起不来
             registry.counter("xsl_jump_ua_snapshot_total", "result", "invalid").increment();
             log.warn("[ua] 特征表编译失败，沿用上一份（fingerprint={}）：{}", current.fingerprint(), e.getMessage());
             return current;
@@ -185,9 +170,8 @@ public class UaFeatureSource {
     }
 
     /**
-     * 行 → 分类器。三条收口：认不出的 key 跳过并计数；同一 key 的多行把 token 并起来（库里只按
-     * {@code (dim, seq)} 唯一，手工 SQL 写出的重复类别不该让字典失效）；某个 dim 编译完是空的
-     * 就**整份不要**——半张表比旧表更糟，"设备全都判不出来"这种事在看板上没有痕迹。
+     * 行 → 分类器。认不出的 key 跳过并计数；同一 key 的多行把 token 并起来（库里只按 {@code (dim, seq)}
+     * 唯一，重复类别不该让整份字典失效）；某个 dim 编译完是空的就整份不要——半张表比旧表更糟。
      */
     private UaClassifier compile(List<Row> rows) {
         Map<String, List<UaFeature>> byDim = new LinkedHashMap<>();

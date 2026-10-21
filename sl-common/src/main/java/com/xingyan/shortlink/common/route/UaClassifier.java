@@ -8,15 +8,12 @@ import java.util.Optional;
 import java.util.Set;
 
 /**
- * UA 分类器（DESIGN 6.2「特征表自维护 + 配置加载」，特征表面在 sl-jump 的 {@code xsl.jump.ua.*}）。
+ * UA 分类器，特征表由 {@code xsl.jump.ua.*} 配置加载。
  *
- * <p>两条判定各自独立、各自按声明顺序取<b>首个子串命中</b>：容器（{@link UaContainer}）与设备
- * （{@link UaDevice}）是两个维度，微信里的 iPhone 要同时给出 {@code wechat} + {@code ios}，
- * 所以不能把它们合成一个枚举。
+ * <p>容器（{@link UaContainer}）与设备（{@link UaDevice}）是两条独立判定，各自按声明顺序取首个
+ * 子串命中：微信里的 iPhone 要同时给出 {@code wechat} 和 {@code ios}，不能合成一个枚举。
  *
- * <p>表在构造时就做完整校验（key 在词汇表里、token 非空、key 不重复）：<b>配错的代价必须是起不来，
- * 而不是那条特征永远匹配不上</b>——后者会让一条动态路由规则静默失效，等到看板上"微信流量为 0"
- * 才发现，而那时已经查不出是配置、UA 还是路由的问题了。
+ * <p>构造时校验整表（key 在词汇表内、token 非空、key 不重复），配错直接启动失败。
  */
 public final class UaClassifier {
 
@@ -25,7 +22,7 @@ public final class UaClassifier {
 
     private final List<Rule> containers;
     private final List<Rule> devices;
-    /** 编译后特征表的短哈希（M4-02）。构造时算一次——跳转路径不为了一个版本号多花一次哈希。 */
+    /** 编译后特征表的短哈希，构造时算一次，跳转路径不再重复哈希。 */
     private final String fingerprint;
 
     public UaClassifier(List<UaFeature> containers, List<UaFeature> devices) {
@@ -35,8 +32,8 @@ public final class UaClassifier {
     }
 
     /**
-     * 特征表指纹（8 位十六进制）：{@code click_event.feature_version} 用它，
-     * 于是「改了特征」在数据上与「没改」不再是同一个样子（DESIGN 4.2/6.4，M4-05 把它并进规则快照的版本里）。
+     * 特征表指纹（8 位十六进制），写入 {@code click_event.feature_version}，
+     * 让特征变更在数据上与未变更可区分。
      */
     public String fingerprint() {
         return fingerprint;
@@ -62,7 +59,7 @@ public final class UaClassifier {
         }
     }
 
-    /** 容器判定：全不命中＝{@link UaContainer#UNKNOWN}（规则侧靠 default 兜底，见 DESIGN 6.2）。 */
+    /** 容器判定：全不命中返回 {@link UaContainer#UNKNOWN}。 */
     public UaContainer container(String userAgent) {
         return containerOf(normalize(userAgent));
     }
@@ -77,7 +74,7 @@ public final class UaClassifier {
         return new Profile(containerOf(ua), deviceOf(ua));
     }
 
-    /** 一次 UA 的两条判定结果（容器与设备是两个独立维度，见类注释）。 */
+    /** 一次 UA 的两条判定结果。 */
     public record Profile(UaContainer container, UaDevice device) {
     }
 
@@ -132,7 +129,7 @@ public final class UaClassifier {
                 throw new IllegalArgumentException(path + " 有条目缺 key");
             }
             if ("unknown".equals(key)) {
-                // unknown 是"全不命中"的兜底结果，不该由表来指定：那样会把可识别的流量伪装成不可识别
+                // unknown 是全不命中的兜底结果，不该由表来指定：那会把可识别流量判成不可识别
                 throw new IllegalArgumentException(path + " 不允许把 key 配成 unknown（它是兜底值，不是特征）");
             }
             if (lookup.resolve(key).isEmpty()) {

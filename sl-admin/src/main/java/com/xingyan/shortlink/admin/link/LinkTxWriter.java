@@ -13,12 +13,9 @@ import java.util.List;
 import java.util.Map;
 
 /**
- * 同分片键（tenant_id）主表 + outbox 的本地事务写（DESIGN 8.4）。
- * 独立 bean：避免 LinkService 自调用绕过事务代理。
- *
- * <p>{@code route_rule} 也在这同一个事务里：它与 short_link 同为 tenant_id 轴，
- * 所以"规则行改了但主表没改"这种半状态在单机事务内不可能出现（DESIGN 6.2 双轨里
- * 行式那一侧是真源，绝不能与编译产物长期不一致）。
+ * 同分片键（tenant_id）下 short_link、route_rule 与 outbox 的本地事务写。
+ * 独立 bean：LinkService 自调用会绕过事务代理。
+ * route_rule 与 short_link 同轴故同事务更新，行式真源不与编译产物长期不一致。
  */
 @Component
 public class LinkTxWriter {
@@ -52,7 +49,7 @@ public class LinkTxWriter {
                 code, tenantId, write(payload));
     }
 
-    /** PUT /links/{code}/rules：规则行的整体替换 + outbox 事件，与 link_route 的编译产物同一事务写行侧。 */
+    /** 规则行整体替换 + 对应 outbox 事件，同一事务。 */
     @Transactional
     public void rulesReplaced(long tenantId, String code, List<RouteRule> compiledRules, String routeJson) {
         rules.replaceAll(tenantId, code, compiledRules);

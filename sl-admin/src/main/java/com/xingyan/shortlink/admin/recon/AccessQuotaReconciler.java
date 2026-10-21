@@ -13,13 +13,11 @@ import java.util.ArrayList;
 import java.util.List;
 
 /**
- * access_limit 对账（DESIGN 8.4）：Redis Lua 扣减是权威值，本任务把权威值镜像进
- * {@code link_route.access_used}，让 Redis 丢数据时 jump 能按"上限 − 已用 − 缓冲"重建，
- * 而不是重新播种成满额（那等于把超放写进设计里）。
+ * access_limit 对账：Redis Lua 扣减是权威值，本任务把它镜像进 {@code link_route.access_used}，
+ * 让 Redis 丢数据时 jump 能按"上限 − 已用 − 缓冲"重建，而不是重新播种成满额。
  *
- * <p>刻意放在管理面：数据面继续保持"只写 Redis、不写业务表"（DESIGN 3.2/5.2 的面分离，
- * 也是 accept-m1-10 的 D 段"管理面宕机不影响跳转"能成立的前提）。快照是<b>独立列</b>而不是
- * {@code route_json} 的字段——route_json 带 version、是缓存契约，每分钟一次的写会把 L1/L2 全部打穿。
+ * 放在管理面，数据面继续只写 Redis、不写业务表。快照用独立列而非 {@code route_json} 字段：
+ * {@code route_json} 带 version、是缓存契约，每分钟一次的写会击穿 L1/L2。
  */
 @Component
 public class AccessQuotaReconciler {
@@ -44,7 +42,7 @@ public class AccessQuotaReconciler {
         this.chunk = Math.max(chunk, 1);
     }
 
-    /** 一轮对账的落库结果，便于验收脚本直接断言。 */
+    /** 一轮对账的落库结果，供验收脚本断言。 */
     public record Summary(int tracked, int updated, int unchanged, int noKey) {
     }
 

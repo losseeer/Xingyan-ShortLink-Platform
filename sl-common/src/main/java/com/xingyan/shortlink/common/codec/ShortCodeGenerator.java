@@ -3,8 +3,8 @@ package com.xingyan.shortlink.common.codec;
 import java.security.SecureRandom;
 
 /**
- * 不可预测短码生成（DESIGN 9.3）：CSPRNG + Base62，长度 7。
- * 用 SecureRandom 而非顺序雪花，杜绝枚举遍历；池化后由 Redis SET 保证全局唯一。
+ * 不可预测短码生成：CSPRNG（SecureRandom）+ Base62，长度 7。
+ * 不用顺序雪花，杜绝枚举遍历；池化后由 Redis SET 保证全局唯一。
  */
 public final class ShortCodeGenerator {
 

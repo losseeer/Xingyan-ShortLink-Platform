@@ -1,21 +1,19 @@
 package com.xingyan.shortlink.common.event;
 
 /**
- * ClickEvent 契约（DESIGN 6.3/附录 A 口径，4.2 click_event 列对齐）。
- * SNAKE_CASE 序列化为 Kafka 消息体；event_id 为幂等键（CH ReplacingMergeTree 去重）。
+ * 点击事件契约：按 SNAKE_CASE 序列化为 Kafka 消息体，字段与 {@code click_event} 表列一一对应。
+ * {@code eventId} 是幂等键，ClickHouse ReplacingMergeTree 依它去重。
  *
- * <p>M2-32 起 {@code deviceType}（容器）与 {@code os}（设备大类）由 jump 侧 UA 特征表填真实值，
- * 认不出填 {@code unknown} 而不是空串——空串留给"这列没被写过"，两种情况在看板上含义不同。
- * M1 遗留口径：{@code province/city} 仍为空（离线地理库未接入，DESIGN 6.2 的能力边界），
- * {@code riskScore} 只有超频 +25、{@code isBot} 恒 0（评分层未交付）。
+ * <p>{@code deviceType}（容器）与 {@code os}（设备大类）识别不出时填 {@code unknown}，
+ * 空串只表示该列未写入，两者在看板上的含义不同。
  */
 public class ClickEvent {
 
     private String eventId;
     private String shortCode;
-    /** 对账键：跳转 URL 上的 xy_click_id（DESIGN 4.2/附录 B）。被频控拦下的点击没有它，留空串 */
+    /** 对账键：跳转 URL 上的 {@code xy_click_id}；被频控拦下的点击没有它，留空串 */
     private String clickId;
-    /** epoch 秒，写 CH 时格式化为 DateTime */
+    /** epoch 秒，写 ClickHouse 时格式化为 DateTime */
     private long clickTime;
     private String ipHash;
     private String userAgent;
@@ -28,13 +26,13 @@ public class ClickEvent {
     private String campaignId;
     private String promoterId;
     private String traceId;
-    /** JSON 对象串（utm_* 透传对） */
+    /** JSON 对象串，存 utm_* 透传参数对 */
     private String utmParams;
     private int riskScore;
     private int isBot;
-    /** 事实位图（DESIGN 4.2/6.4）：bit0 被频控拦下、bit1 UA 命中自动化特征、bit2 Referer 缺失、bit3 命中 IDC 段 */
+    /** 事实位图，位序对应 {@code RiskRuleType.bit}：bit0 频控拦截、bit1 UA 自动化特征、bit2 Referer 缺失、bit3 命中 IDC 段 */
     private int riskFlags;
-    /** 判定所依据的快照短哈希（UA 特征 + 已启用规则）；没有它，「改了特征」在数据上与「没改」一样 */
+    /** 判定所依据的快照短哈希（UA 特征 + 已启用规则），用于区分特征或规则变更 */
     private String featureVersion;
     private long tenantId;
 

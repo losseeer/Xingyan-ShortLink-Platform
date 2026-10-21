@@ -13,9 +13,7 @@ import java.util.ArrayList;
 import java.util.List;
 
 /**
- * 预生成短码池（DESIGN 5.1/4.3）：Redis List 供给、SADD 唯一集防碰撞、
- * SETNX 锁防多实例重复补充、DB 登记租约。LPOP count 原子弹出保证并发租用不重。
- * M1 仅管理面（单实例）使用；补池同步执行，异步化留 M2。
+ * 预生成短码池：Redis List 供给，SADD 唯一集防碰撞，SETNX 锁防多实例重复补池，DB 登记租约。
  */
 @Component
 public class ShortCodePoolService {
@@ -66,7 +64,7 @@ public class ShortCodePoolService {
         return codes;
     }
 
-    /** LPOP count 原子弹出，并发调用各自拿到不相交批次 */
+    /** LPOP count 原子弹出，并发调用各拿到不相交批次。 */
     private List<String> drain(int count) {
         List<String> popped = redis.opsForList().leftPop(poolKey(namespace), count);
         return popped == null ? List.of() : new ArrayList<>(popped);

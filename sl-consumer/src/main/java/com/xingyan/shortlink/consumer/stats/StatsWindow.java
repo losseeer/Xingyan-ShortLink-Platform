@@ -4,14 +4,13 @@ import java.time.format.DateTimeFormatter;
 import java.util.Locale;
 
 /**
- * 看板查询的时间窗（DESIGN 6.4「看板取数口径」第 4 条：左闭右开 + 粒度自动）。
+ * 看板查询的时间窗：左闭右开，粒度自动。
  *
- * <p>{@code from}/{@code to} 是**已经重新格式化过**的规范串（{@code yyyy-MM-dd HH:mm:ss}），
- * 不是调用方给的原样。这一步不是洁癖：这些串要拼进 ClickHouse 的 SQL，
- * 先把它们解析成时间对象再打回固定格式，就把"字符串里塞 SQL"这条路彻底关掉了。
+ * <p>{@code from}/{@code to} 是重新格式化后的规范串（{@code yyyy-MM-dd HH:mm:ss}），不是调用方原样。
+ * 这些串要拼进 ClickHouse SQL：先解析成时间对象再打回固定格式，杜绝向 SQL 注入任意字符串。
  *
- * <p>时钟口径：串里是**点击侧的墙上时钟**（应用容器 Asia/Shanghai，而 ClickHouse 会话时区是 UTC、
- * {@code click_time} 存的就是那个墙上时钟串）——与 DESIGN 4.2 和 {@code 03-mock-schema.sql} 头注同一条约定。
+ * <p>时钟口径：串里是点击侧的墙上时钟（应用容器 Asia/Shanghai）；ClickHouse 会话时区是 UTC，
+ * {@code click_time} 存的就是该墙上时钟串，与 click_event 建表约定一致。
  *
  * @param granularity 分桶粒度，同时决定 ClickHouse 用哪个 toStartOfXxx
  */
@@ -38,7 +37,7 @@ public record StatsWindow(String from, String to, Granularity granularity, long 
             return chFunction;
         }
 
-        /** 入参是外部串，认不出来就返回 null，由调用方给 400——不在枚举里静默兜 default。 */
+        /** 无法识别时返回 null，由调用方给 400，不在枚举内默认兜底。 */
         public static Granularity from(String raw) {
             if (raw == null || raw.isBlank()) {
                 return null;
@@ -53,6 +52,6 @@ public record StatsWindow(String from, String to, Granularity granularity, long 
         }
     }
 
-    /** 规范串之间比较用（"这一分钟是否已关闭"这类判断）。 */
+    /** 规范串之间比较用（如判断某分钟是否已关闭）。 */
     public static final DateTimeFormatter CANONICAL = DateTimeFormatter.ofPattern("yyyy-MM-dd HH:mm:ss");
 }

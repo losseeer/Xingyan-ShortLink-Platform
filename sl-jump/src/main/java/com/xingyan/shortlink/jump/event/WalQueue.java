@@ -16,9 +16,8 @@ import java.util.List;
 import java.util.stream.Collectors;
 
 /**
- * ClickEvent 本地磁盘重试队列（DESIGN 6.3/8.3 WAL 兜底）：
- * Kafka 发送失败的原始 JSON 按天落 JSONL；重放成功后整文件删除。
- * M1 简化：不做逐行回写，重放中的再失败由生产者回调重新 append。
+ * ClickEvent 本地磁盘重试队列：Kafka 发送失败的原始 JSON 按天落 JSONL，重放成功后整文件删除。
+ * 不做逐行回写，重放中再失败由回调重新 append；摘取到重放之间进程崩溃会丢整个文件。
  */
 @Component
 public class WalQueue {
@@ -45,7 +44,7 @@ public class WalQueue {
         }
     }
 
-    /** 待重放文件（含当天：take 为同步摘取+删除，再失败由回调重新 append，与 append 互斥）。 */
+    /** 待重放文件，含当天；与 append 互斥。 */
     public synchronized List<Path> pendingFiles() {
         if (!Files.isDirectory(dir)) return List.of();
         try (var s = Files.list(dir)) {

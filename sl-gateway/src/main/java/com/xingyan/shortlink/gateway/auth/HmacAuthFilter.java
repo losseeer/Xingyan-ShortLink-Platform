@@ -23,7 +23,7 @@ import java.nio.charset.StandardCharsets;
 import java.time.Duration;
 
 /**
- * 管理面 HMAC 签名鉴权（DESIGN 9.4）：校验 X-Api-Key/X-Timestamp/X-Nonce/X-Signature，
+ * 管理面 HMAC 签名鉴权：校验 X-Api-Key/X-Timestamp/X-Nonce/X-Signature，
  * nonce 经 Redis SETNX 防重放，通过后注入 X-Tenant-Id 转发。租户字典 sl:tenant:api 由 seed 灌入。
  */
 @Component
@@ -81,7 +81,7 @@ public class HmacAuthFilter implements WebFilter, Ordered {
                         if (!fresh) {
                             return reject(exchange, "replayed nonce");
                         }
-                        // 成功链路是 Mono<Void>（空完成），switchIfEmpty 会误触发拒绝分支——用 thenReturn 哨兵隔离
+                        // 成功链路是 Mono<Void>（空完成），switchIfEmpty 会误触发拒绝分支，用 thenReturn 哨兵隔离
                         return redis.<String, String>opsForHash().get(TENANT_DICT_KEY, apiKey)
                                 .flatMap(tenantId -> chain.filter(withTenantHeader(exchange, body, tenantId)).thenReturn(Boolean.TRUE))
                                 .switchIfEmpty(Mono.defer(() -> reject(exchange, "unknown api key")).thenReturn(Boolean.TRUE))

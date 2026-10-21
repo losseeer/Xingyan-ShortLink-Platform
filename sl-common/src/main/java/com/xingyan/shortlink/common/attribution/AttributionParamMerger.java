@@ -9,14 +9,13 @@ import java.util.Map;
 import java.util.Set;
 
 /**
- * 归因参数白名单拼接（DESIGN 5.2/附录 B，M1-08）。
- * 规则：目标已有 query 用 &amp; 续接、无 query 用 ?；值严格 URL-encode；
+ * 归因参数白名单拼接。规则：目标已有 query 用 & 续接、无 query 用 ?；值严格 URL-encode；
  * 只追加白名单参数，禁止覆盖目标原有参数（含白名单键，防参数注入）；
  * query 注入止于首个 #，追加段同样写在 fragment 之前。
  */
 public final class AttributionParamMerger {
 
-    /** 附录 B 契约：utm_ 前缀 + 精确键；xy_click_id 由本模块生成，不接受调用方传入。 */
+    /** 白名单：utm_ 前缀 + 下列精确键；xy_click_id 由本模块生成，不接受调用方传入。 */
     private static final Set<String> EXACT_WHITELIST =
             Set.of("channel_id", "campaign_id", "promoter_id");
     private static final String CLICK_ID_KEY = "xy_click_id";
@@ -67,7 +66,7 @@ public final class AttributionParamMerger {
             sb.setLength(sb.length() - 1);
         }
         sb.append(fragment);
-        // trace_id 不入 URL（附录 B 白名单之外），随 ClickEvent/日志贯通（DESIGN 8.5）
+        // trace_id 不入 URL（白名单之外），随 ClickEvent/日志贯通
         return new Result(sb.toString(), clickId, traceId, appended);
     }
 

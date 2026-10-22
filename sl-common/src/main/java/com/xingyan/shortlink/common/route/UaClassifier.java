@@ -46,17 +46,7 @@ public final class UaClassifier {
                 sb.append(r.key()).append('=').append(String.join(",", r.tokens())).append(';');
             }
         }
-        try {
-            byte[] digest = java.security.MessageDigest.getInstance("SHA-256")
-                    .digest(sb.toString().getBytes(java.nio.charset.StandardCharsets.UTF_8));
-            StringBuilder hex = new StringBuilder(8);
-            for (int i = 0; i < 4; i++) {
-                hex.append(String.format("%02x", digest[i]));
-            }
-            return hex.toString();
-        } catch (java.security.NoSuchAlgorithmException e) {
-            throw new IllegalStateException("SHA-256 不在的 JVM 跑不了本项目", e);
-        }
+        return com.xingyan.shortlink.common.hash.ContentDigest.shortSha256(sb.toString());
     }
 
     /** 容器判定：全不命中返回 {@link UaContainer#UNKNOWN}。 */

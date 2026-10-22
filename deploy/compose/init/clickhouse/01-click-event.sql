@@ -2,9 +2,10 @@
 -- 注意：docker-entrypoint-initdb.d 仅在数据卷首次创建时执行；卷已存在时用
 --   clickhouse-client / HTTP 接口重放本脚本（`make ch-schema`，全幂等）。
 --
--- 顺序有讲究（M3-01）：**先加列，再换 consumer，最后才换 jump**。
--- 反过来会出现"新 jump 已经往消息里塞 click_id、而列还不存在"的窗口——ClickHouse 的 JSONEachRow
--- 对未知字段默认直接报错，那段时间的事件会写不进去（consumer 重试三次就进死信日志）。
+-- 顺序有讲究：先加列，再换 consumer，最后才换 jump。
+-- 反过来会出现"新 jump 已经在消息里带 click_id、而列还不存在"的窗口——ClickHouse 的 JSONEachRow
+-- 对未知字段默认直接报错，那段时间的事件写不进去：consumer 重试三次后抛错、不提交 offset，
+-- 同一批被 Kafka 反复重投，该分区停在这一批上（当前没有死信表，也没有跳过路径）。
 -- 本机是同一次 make up 一起换的，但这条顺序值得写下来：它是"契约变更"的通用排期。
 
 CREATE DATABASE IF NOT EXISTS xsl;

@@ -1,8 +1,8 @@
 #!/usr/bin/env bash
 # M1-06 验收脚本（DEVELOPMENT_PLAN：创建 200+code / DB 三表+route_json 一致 / 非白名单 400 / 他租户 403）
-# M2-31 起并入路由规则契约：PUT /links/{code}/rules 的 HTTP 绑定、编译序、双轨一致、PATCH 不掉规则。
-# 口径：直连 sl-admin:8030 并注入 X-Tenant-Id（模拟网关放行后的头部）；
-#       HMAC 全链路已由 accept-m1-04.sh 在网关上验证，M1-10/12 起本脚本并入全链路。
+# 同时覆盖路由规则契约：PUT /links/{code}/rules 的 HTTP 绑定、编译序、双轨一致、PATCH 不掉规则。
+# 口径：直连 sl-admin:8030 并注入 X-Tenant-Id（等价于网关放行之后的请求）；
+#       HMAC 签名与时间戳窗口不在本脚本里验，那是 accept-m1-04.sh 在网关上做的事。
 set -uo pipefail
 source "$(dirname "$0")/lib-devenv.sh"   # 口令从 deploy/compose/.env 注入，脚本里不写明文
 ADMIN="${ADMIN:-http://localhost:8030}"

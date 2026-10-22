@@ -23,6 +23,7 @@ import org.springframework.web.bind.annotation.RestController;
 import org.springframework.jdbc.core.JdbcTemplate;
 
 import java.time.LocalDateTime;
+import java.time.format.DateTimeParseException;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
@@ -115,11 +116,11 @@ public class MockAttributionController {
         java.util.List<Object> args = new java.util.ArrayList<>();
         if (notBlank(from)) {
             sql.append(" AND minute >= ?");
-            args.add(LocalDateTime.parse(from.trim()));
+            args.add(parseTime(from, "from"));
         }
         if (notBlank(to)) {
             sql.append(" AND minute < ?");
-            args.add(LocalDateTime.parse(to.trim()));
+            args.add(parseTime(to, "to"));
         }
         if (notBlank(campaignId)) {
             sql.append(" AND campaign_id = ?");
@@ -133,10 +134,24 @@ public class MockAttributionController {
         return ApiResponse.ok(jdbc.queryForList(sql.toString(), args.toArray()));
     }
 
+    /** 接受 `2026-10-15T00:00:00` 与 `2026-10-15 00:00:00` 两种写法——MySQL 命令行与 ClickHouse 侧印出的是空格形态。 */
+    private static LocalDateTime parseTime(String raw, String field) {
+        try {
+            return LocalDateTime.parse(raw.trim().replace(' ', 'T'));
+        } catch (DateTimeParseException e) {
+            throw new MockRejectException(HttpStatus.BAD_REQUEST, ErrorCode.VALIDATION_FAILED,
+                    "param " + field + " 时间格式不对（要 2026-10-15T00:00:00 或 2026-10-15 00:00:00）：" + raw);
+        }
+    }
+
     /** 校验和 / batch_id / 窗口不合法的统一出口：400，不入台账。 */
     @ExceptionHandler(MockRejectException.class)
     public ResponseEntity<Map<String, Object>> onReject(MockRejectException e) {
         String reason = e.getMessage() == null ? "" : e.getMessage();
+        if (reason.startsWith("param ")) {
+            // 读侧查询参数错误：不计入批次拒收那一族，否则查一次拼错的时间会把"对端推来的批次有问题"的数量抬高
+            return body(e.status(), e.code(), reason);
+        }
         count(reason.startsWith("checksum") ? "rejected_checksum"
                 : reason.startsWith("batch_id") ? "rejected_batch_id" : "rejected_window");
         log.warn("[mock] 拒收回传: {}", reason);

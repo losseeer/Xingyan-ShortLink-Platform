@@ -43,7 +43,7 @@ import static org.junit.jupiter.api.Assumptions.assumeTrue;
  * 手工装配（不经 Spring 代理，@Transactional 原子性由 HTTP 验收脚本在活应用上覆盖）；
  * 基础设施不可达整体跳过。租户用 seed 的 1001/1002，隔离 ns=9998。
  */
-class LinkServiceIntegrationTest {
+class LinkServiceLiveTest {
 
     private static final int NS = 9998;
     private static final long TENANT_A = 1001;
@@ -57,7 +57,7 @@ class LinkServiceIntegrationTest {
      * 开局按名字扫一遍，把"能不能重跑"从"上一轮是否跑完"手里拿回来：这些名字归本类专用，扫掉的只可能是自己的 fixture。
      */
     private static final List<String> FIXED_CODES = List.of("dupcode01", "owncode1", "multiten01",
-            "multiten02", "jsonchk01", "ruleord01", "ruletype1");
+            "multiten02", "jsonchk01", "ruleord01", "ruletype1", "ruleput01");
 
     private static LettuceConnectionFactory redisFactory;
     private static StringRedisTemplate redis;

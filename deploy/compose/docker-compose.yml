@@ -18,9 +18,9 @@ x-app-env: &app-env
   XSL_CH_USER: xsl_app
   XSL_CH_PASSWORD: ${XSL_CH_PASSWORD:?缺少 XSL_CH_PASSWORD，请见 deploy/compose/.env.example}
 
-# 重启策略（M5-03，评审 F15）：七个应用容器一直是 `restart: always`，而这五个有状态容器此前**一条策略都没有**——
-# 于是宿主机或 Docker 守护进程重启之后，应用回来了、数据库没回来，应用对着死库空转，
-# 只有再跑一次 `make up` 才"顺手修好"（DESIGN 8.3 那句"compose restart: always + healthcheck"的自愈能力，其实一直没覆盖状态面）。
+# 重启策略：六个应用容器 `restart: always`，五个有状态容器 `unless-stopped`（口径见 DESIGN 8.3）。
+# 状态面缺策略时的形状是：宿主机或守护进程重启后应用回来了、数据库没回来，应用对着死库空转，
+# 只有再跑一次 `make up` 才会被顺手修好——所以这件事从没被任何验收脚本当成缺陷报出来。
 # 为什么这里选 `unless-stopped` 而不是 `always`：两者对"进程自己死了"（崩溃、被 OOM 杀）都会自愈，
 # 差别只在**人为停止**——`docker stop xsl-mysql-1` 之后再重启守护进程，always 会把它强行拉回来，
 # unless-stopped 尊重"我是有意停它的"（演练、备份、轮换口令期间把它停着，不该被后台唤醒）。
@@ -196,6 +196,8 @@ services:
       <<: *app-env
       SERVER_PORT: "8020"
       XSL_INSTANCE: jump-1
+      # ip_hash 的盐：不给默认值——用 application.yml 里那个仓库公开的常量盐，等于没做匿名化
+      XSL_IP_SALT: ${XSL_IP_SALT:?缺少 XSL_IP_SALT，见 deploy/compose/.env.example}
       XSL_JUMP_WAL_DIR: /app/data/wal
       # 跳转形态与 URL Link provider 要能"改一个环境变量就切回去"（DESIGN 6.2 的真开关）。
       # 不透传的话，application.yml 里的 ${XSL_JUMP_MODE:...} 永远只能看到默认值，
@@ -224,6 +226,7 @@ services:
       <<: *app-env
       SERVER_PORT: "8020"
       XSL_INSTANCE: jump-2
+      XSL_IP_SALT: ${XSL_IP_SALT:?缺少 XSL_IP_SALT，见 deploy/compose/.env.example}
       XSL_JUMP_WAL_DIR: /app/data/wal
       XSL_JUMP_MODE: ${XSL_JUMP_MODE:-dynamic}
       XSL_JUMP_URLLINK_PROVIDER: ${XSL_JUMP_URLLINK_PROVIDER:-mock}

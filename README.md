@@ -2,7 +2,7 @@
 
 演出票务场景的短链 + 渠道归因平台：主办方在抖音/微博/微信分发一条短链，用户点击后 302 直达购票页并携带归因参数，点击事件经消息链路进列式库，渠道看板据此区分有效点击与疑似刷量。
 
-个人项目，单机定位：全部拓扑跑在一台 16G PC 的 Docker Compose 上，容量与 SLO 均以"单机可证伪"为口径。设计与计划的权威来源是 [docs/DESIGN.md](docs/DESIGN.md)（v2.2.2）与 [docs/DEVELOPMENT_PLAN.md](docs/DEVELOPMENT_PLAN.md)，本 README 只讲怎么跑起来。
+个人项目，单机定位：全部拓扑跑在一台 16G PC 的 Docker Compose 上，容量与 SLO 均以"单机可证伪"为口径。设计与计划的权威来源是 [docs/DESIGN.md](docs/DESIGN.md)（v2.24.0）与 [docs/DEVELOPMENT_PLAN.md](docs/DEVELOPMENT_PLAN.md)，本 README 只讲怎么跑起来。
 
 ## 架构速览
 
@@ -49,15 +49,15 @@
 ```bash
 make devenv     # 生成 deploy/compose/.env（已存在则不覆盖）
 make verify     # 全仓单元 + 活体集成测试（需 Docker 已起，MySQL 3307 / Redis 6380）
-make images     # 宿主 mvn package 产物 + JRE 一层 → xsl/{gateway,admin,jump,consumer}:dev
+make images     # 宿主 mvn package 产物 + JRE 一层 → xsl/{gateway,admin,jump,consumer,mock}:dev
 make web        # 看板前端：npm install + vite build → sl-console-web/dist（`make up` 会检查它在不在）
-make up         # docker compose up -d --wait，十个容器全部 healthy（前置 make tls，见下）
+make up         # docker compose up -d --wait，十一个容器全部 healthy（前置 make tls，见下）
 make db-init    # MySQL schema 幂等重放（全新数据卷由镜像 entrypoint 自动执行）
 make ch-init    # ClickHouse 应用账号 xsl_app（口令从 .env 经 SQL 写入，不落仓库）
 make seed       # 灌网关鉴权所需 api_key → tenant 字典
 make demo       # 一键演示，见下节（内部已含 db-init/ch-init/seed）
 make backup     # 备份：mysqldump 三库 + ClickHouse BACKUP 两张表 → deploy/backup/<ts>/（约 1.7G，不入库）
-make restore-verify  # 读回验证：dump 灌一次性容器逐表比行数、CH 备份 RESTORE 成影子表比 count 后 DROP
+make restore-verify  # 读回验证：dump 灌一次性容器逐表比行数、CH 备份 RESTORE 成影子表比 count 后 DROP（默认取最新一份；指定某一份写 `BACKUP_DIR=deploy/backup/<ts> make restore-verify`）
 ```
 
 看板起来后开 **http://xy1.test:8081/**（需要 hosts 里那条 `127.0.0.1  xy1.test`；直接开 http://127.0.0.1:8081/ 也行）。三页都是只读的：短码入口仍在 80，看板只是把 `/api/v1/stats/**` 在同一台 nginx 上转给 consumer。
@@ -89,7 +89,7 @@ make images && make demo
 
 脚本（[scripts/demo.sh](scripts/demo.sh)）做的事：
 
-1. 自检 Docker 与四个应用镜像就位，`up -d --wait` 到全 healthy；
+1. 自检 Docker 与五个应用镜像就位，`up -d --wait` 到全 healthy；
 2. 幂等重放 `deploy/compose/init/mysql/*.sql` + 灌 `sl:tenant:api`；
 3. 用 HMAC 签名经 **nginx → gateway → admin** 创建一条带 `channel_id/campaign_id/promoter_id` 的链接（不注入 `X-Tenant-Id`，走真实鉴权）；
 4. `curl --resolve` 三个域名各点若干击，打印每条 302 的 Location——可看到归因参数插在 `#buy` 片段之前、`utm_source` 透传、非白名单参数被丢弃；顺带打印未登记 Host 的 444 拦截；
@@ -105,7 +105,7 @@ make images && make demo
 echo '127.0.0.1 xy1.test xy2.test xy3.test mock.ticketsales.test' | sudo tee -a /etc/hosts
 ```
 
-三点诚实口径：本机 nginx 只监听 80，API 返回的 `short_url` 是生产口径 `https://xy1.test/{code}`，浏览器演示请用等价地址 `http://xy1.test/{code}`；跳转终点 `https://mock.ticketsales.test/…` 由 nginx 在 443 上用**本地自签证书**应答（`make tls` 生成），浏览器会告警，手动继续即可——这里不宣称"证书受信"；购票页只回显参数与假选座，不下真订单（`xy_click_id` 与订单的关联回传属 M3，见 [docs/iterations/ITER-M2.md](docs/iterations/ITER-M2.md) §6）。
+三点诚实口径：本机的 http 入口只有 80（同一台 nginx 还在 443 上应答自签证书、在 8081 上托管看板），API 返回的 `short_url` 是生产口径 `https://xy1.test/{code}`，浏览器演示请用等价地址 `http://xy1.test/{code}`；跳转终点 `https://mock.ticketsales.test/…` 由 nginx 在 443 上用**本地自签证书**应答（`make tls` 生成），浏览器会告警，手动继续即可——这里不宣称"证书受信"；购票页只回显参数与假选座，不下真订单（`xy_click_id` 与订单的关联回传属 M3，见 [docs/iterations/ITER-M2.md](docs/iterations/ITER-M2.md) §6）。
 
 ## 验收脚本
 
@@ -123,7 +123,7 @@ echo '127.0.0.1 xy1.test xy2.test xy3.test mock.ticketsales.test' | sudo tee -a 
 | `scripts/accept-m2-35.sh` | **M2 出口标准**：15 条 UA 重放断 target_type／响应形态／中间页内容与 `no-store`／跨维度 priority 排序／无匹配落 origin／CH 取数／跟着打到 mock 购票页／`XSL_JUMP_MODE=direct302` 回退与复位 |
 | `scripts/accept-m3-02.sh` | outbox 补偿：双实例亚秒收敛（前置断言「L1 确实是热的」）、缺行成对补齐后 404→302、落后快照回正、**旧事件重放绝不倒退**（表与缓存都验）、坏事件到上限置 2 并进积压指标、`XSL_OUTBOX_SYNC` 开关透传、整批重放的耗时与广播条数 |
 | `scripts/accept-m3-03.sh` | 归因回传：端到端闭环（平台侧四个量 == CH 明细现算值）、`batch_id` 幂等与 `times_received`、校验和篡改 400 且台账不留行、错签/越窗/越权/无签名头各自 401·403、**迟到事件覆盖旧桶值**（不是被幂等丢掉）、10 分钟窗口扫明细的 read_rows/耗时、`XSL_PUSH_ENABLED` 开关与定时真的会跑 |
-| `scripts/drill-8-3.sh` | **M3 出口标准的第三条**：DESIGN 8.3 那张降级预案表逐行真跑一遍（**36/36**）。每行都是"停 → 断言**行为** → 起 → 记恢复秒数"，不是断言"容器停了"：J 进程崩溃 19s 自愈 / 474 击零 5xx（并把 `docker kill` 拆成另一件事，因为 restart 策略不覆盖人为停止）；C 五条 stats 全 **503** 且是 `SL-5000` 错误信封而不是空数据、恢复后 517/517 一行不少；K 348 击 → WAL 348 行 → 明细 348 行、lag 归零；R 冷码靠 `link_route` 直读仍 302、频控退化 `mode=local`、**每击 44ms → 560ms**，且先探测到两实例都收到广播（12s）才断跨实例封禁；M 热码 269/269、`POST /links` 失败得可见（500 + 不回 `short_code`）、stats 照读、冷码 504 恢复后 302。原始计数与容器内存实测追加进 `bench/reports/2026-10-15-1501-m3-drill-8-3.md` |
+| `scripts/drill-8-3.sh` | **M3 出口标准的第三条**：DESIGN 8.3 那张降级预案表逐行真跑一遍（首轮 **36/36**，M5 补断言后 41/41）。每行都是"停 → 断言**行为** → 起 → 记恢复秒数"，不是断言"容器停了"：J 进程崩溃 19s 自愈 / 474 击零 5xx（并把 `docker kill` 拆成另一件事，因为 restart 策略不覆盖人为停止）；C 五条 stats 全 **503** 且是 `SL-5000` 错误信封而不是空数据、恢复后 517/517 一行不少；K 348 击 → WAL 348 行 → 明细 348 行、lag 归零；R 冷码靠 `link_route` 直读仍 302、频控退化 `mode=local`、**每击 44ms → 560ms**，且先探测到两实例都收到广播（12s）才断跨实例封禁；M 热码 269/269、`POST /links` 失败得可见（500 + 不回 `short_code`）、stats 照读、冷码 504 恢复后 302。原始计数与容器内存实测追加进 `bench/reports/2026-10-15-1501-m3-drill-8-3.md` |
 | `scripts/backup.sh` + `scripts/restore-verify.sh` | DESIGN 8.3 第六行"数据丢失"的两半（`make backup` / `make restore-verify`，**本轮从零建起来——此前那行的"验证方式"写着一个根本不存在的目标**）：备份 = mysqldump 三库 + ClickHouse `BACKUP` 两张表（1.7 G）落 `deploy/backup/<ts>/`（不入库），并在备份前后各取一次全库行数、不相等就停住；读回 = dump 灌进**一次性容器**（tmpfs、不发布端口、`--rm`）**16 张表逐表行数与清单精确相等**，CH 备份 `RESTORE … AS xsl.*_vfy` 建**影子表**比完即 DROP——明细比行数区间、聚合比六项指标（`SummingMergeTree` 会折叠同键行，行数天生不是稳定量），两边都不碰现有数据 |
 | `scripts/drill-domain-switch.sh` | 多域名切换演练（9.5）：三域等价（去掉本次 `xy_click_id` 后逐字符相同、每击一个新 id）、`weight` 全等时稳定选中字典序最小的域、封禁一条域后 **31s** 新码换域、**存量码在旧域仍能跳转**、`switch_time` 落库、选域指标读得到、复位后切回 |
 | `scripts/accept-m3-05.sh` | **M3 出口标准的第二条**：铺一批形状已知的真点击（含一条极低配额的链接专门造出"被频控拦下"那一档），然后**五条只读接口的每个字段与脚本独立实现的 ClickHouse 直查逐个相等（0 容差，本轮共 69 个字段）**；边界段把护栏当被测对象（>8 天窗口 / from>to / 粒度不认识 / 租户非数字 / 短码带引号 / limit 越界都必须 400，空窗口必须是 0 而不是 500，别的租户看不到本轮的码）；交付面段钉静态件与缓存头，并逐条检查**页面绑定的字段路径真的在响应里**（借错接口那类失败只有这层网兜得住） |
@@ -180,7 +180,7 @@ M2 收口时留下的待办里，**归因回传（M3-03）、端到端归因对�
 `feature_version` 的 `ua-` 段跟着换版，**复原后精确回到同一个哈希**——它是内容哈希而不是写入时刻
 （存档 `bench/reports/2026-10-20-1252-m4-05-ua-hot-reload.md`）。
 两条字典共用一条失效广播 `xsl:risk:evict`，载荷是常量 `reload`（语义定成"判定依据变了，去重读字典"，不带判别位）。
-运维入口：`GET/PUT /api/v1/risk/rules` 与 `GET/PUT /api/v1/ua/features`，都在管理面直连 8030，全局字典、不带 `X-Tenant-Id`、不对看板开放。
+运维入口：`GET/PUT /internal/risk/rules` 与 `GET/PUT /internal/ua/features`。两张全局字典挂在 `/internal/**`：nginx 没有这一前缀的 location（裸 `/` 会把它交给 jump 而 jump 无此路由 → 404），网关也只护 `/api/`，所以只有 compose 网络内与宿主 `127.0.0.1:8030` 改得到，租户的 api_key 到不了；它们不带 `X-Tenant-Id`，也不对看板开放。
 **M4-06** 交出 `scripts/gen-risk-traffic.sh`：六类已知形态（正常微信／桌面浏览器／无 Referer／headless／超频／模拟 IDC 段）
 各投可控条数，UA 变体、来源 IP、实例轮转全部由 `--seed` 与序号算出来（一次 random 都没有），
 实测六类各 8 击落地 48/48、判定逐类分开（headless `bit1=8`、burst `bit0=5` 且 `uniq_ip=1`、其余四类 `flags=0`），
@@ -201,7 +201,6 @@ G 段把 DESIGN 8.5 那八族指标全部读到；H 段看板与宣发平台台�
 第 4 层的形态在 M4-10 定为"手工触发的定向修正"（`scripts/risk-backfill.sh`），自动修正链路（旁路标记表 / 带版本列重建）
 写成带解除条件的 P2。没做的也照实留着：第 1 层 Sentinel 网关限流仍未做（刻意的单机收敛），
 jump **启动那一刻**对 Redis 仍是硬依赖（运行期不受影响，M3-09 量过），细节与解除条件见 `docs/iterations/ITER-M4.md` §4/§6。
-运维入口：`GET/PUT /api/v1/risk/rules` 与 `GET/PUT /api/v1/ua/features`，都在管理面直连 8030，全局字典、不带 `X-Tenant-Id`、不对看板开放。
 
 **M5 已于 2026-10-20 开工（第一波 = 评审驱动的四处静默丢数 + 三处文档假话）**。来路是一份外部架构评审，逐条核验见
 `docs/reviews/2026-10-20-m5-architecture-review.md`（13 条 claim，12 条成立，两处我不同意——理由写在那份文件里）。
@@ -215,18 +214,18 @@ jump **启动那一刻**对 Redis 仍是硬依赖（运行期不受影响，M3-0
 **重叠是恢复机制而不是重复计数**，这也是我不接受"光调 lookback 不解决问题"那半句的依据。
 复跑还撞出旧验收自己的两处缺陷并修掉（`accept-m3-03` 的取数代价段拿 CH 的 `now()`（UTC）定窗，而 `click_time` 存的是点击侧墙上时钟；
 D 段与轮次赛跑，把"还没来得及推"当成"缺口"）：`accept-m3-03` **38/38**、`accept-m3-04` **78/78**、`accept-m4-08` **34/34**、`make verify` 201 测 0 失败。
-**M5-02 已收口**：跳转热路径此前**一个超时都没配**，MySQL 一挂就是挂满 Hikari 默认的 30 秒，然后由 nginx 的 10 秒先斩成 504。
+**M5-02 已收口**：跳转热路径此前**一个超时都没配**，MySQL 一挂就是挂满 Hikari 默认的 30 秒，然后由 nginx 先于数据库返回 504（每跳 `proxy_read_timeout 5s`、`proxy_next_upstream_tries 2`，合计 10s）。
 现在三层各给预算——内层池（`sharding.yaml` 的 ds0/ds1）`connectionTimeoutMilliseconds=1000`、外层 Boot 池 `connection-timeout=1000`、
 驱动 `connectTimeout=2000/socketTimeout=1500`；只压内层是没用的，**连接池有内外两层**（外层借的是 ShardingSphere 的逻辑连接，默认 30s），这条是实测撞出来的。
 另一半是语义：`RouteRepository` 回源失败改成"按未命中处理"并计 `{level="error"}`，但**不写空值标记、也不进 L1**——
 缓存一个"查不到"会把 1 秒的数据库抖动升级成"这条活链接 5 分钟内一直 404"，那是把可用性故障升级成数据错误。
-实测（`scripts/drill-8-3.sh` 的 M 段，净增 4 条断言、M 段 12/12、全表 **40/40**）：停机期间冷码 **404／1.02s**（此前 504）、热码 195/195 仍 302、`sl:r:nx:` 保持为空、error 计数 4→5、MySQL 回 healthy 11s 后新建与冷码第一次就成功。
+实测（`scripts/drill-8-3.sh` 的 M 段，净增 4 条断言、M 段 10/10（脚本里 M1…M10）、全表 **40/40**）：停机期间冷码 **404／1.02s**（此前 504）、热码 195/195 仍 302、`sl:r:nx:` 保持为空、error 计数 4→5、MySQL 回 healthy 11s 后新建与冷码第一次就成功。
 没消解的那一半也照实写着：**冻结形态**（`docker pause`，TCP 还连着但不回包）连打 6 次仍量到 `10.0s、10.0s、1.02s、1.05s、1.04s、1.03s`——
 前两次那 10s 的尾巴归因到"字典刷新在 `synchronized` 里读库"（就是 M5-06），复跑要验的就是这条归因成不成立。
-**M5-03 已收口**：五个有状态容器此前**一条重启策略都没有**（七个应用容器一直是 `always`）——宿主机或 Docker 守护进程重启之后，应用回来了、数据库没回来，而"修好它"这件事一直由下一次 `make up` 顺手做掉，所以从没被当成缺陷。
+**M5-03 已收口**：五个有状态容器此前**一条重启策略都没有**（六个应用容器一直是 `always`）——宿主机或 Docker 守护进程重启之后，应用回来了、数据库没回来，而"修好它"这件事一直由下一次 `make up` 顺手做掉，所以从没被当成缺陷。
 现在 mysql/redis/kafka/clickhouse/nginx 与 observability 两个统一 `unless-stopped` 而不是 `always`：两者对"进程自己结束"都会自愈，差别只在人为停过之后守护进程重启时 `always` 会把它强行唤醒——演练、备份、轮换口令期间"它就是该停着"。
 这一格顺手更正了**一条被写进 DESIGN 的假实测**：8.3 那行一直记着"容器内 PID 1 被 `kill -9` 之后 19s 自动回 healthy"，而 **SIGKILL 打不进容器内的 PID 1**（namespaced init 只收它自己装了 handler 的信号，命令返回 0 却什么都没发生），当时的断言是"最终回到 healthy"——一个没死过的容器当然满足它。注入手法改成 SIGTERM 让 PID 1 自己退出，并把 **`RestartCount` 必须增加**写成断言（那才是"是 Docker 拉的、不是人 start 的"）；改完之后 19s 这个数恰好没变，但这次是真的。
-实测（`scripts/accept-m5-03.sh` **16/16**、`drill-8-3.sh` 的 J 段 **7/7**）：MySQL 自愈 `RestartCount 1→2`／5s 回来／11s healthy、自愈前后 11 张表行数逐张相等、建链第 1 次就成（`make up` 不再是隐式修复手段）、nginx 1s 回来且入口没留 502，外加一条负向断言：`docker stop` 掉的 Redis 25s 内**确实没**自己回来。真·SIGSEGV/OOM 那条路径仍未验证（本机无法安全注入），解除条件写在 ITER-M5 §6。
+实测（`scripts/accept-m5-03.sh` **16/16**、`drill-8-3.sh` 的 J 段 **5/5**（J1…J5））：MySQL 自愈 `RestartCount 1→2`／5s 回来／11s healthy、自愈前后 11 张表行数逐张相等、建链第 1 次就成（`make up` 不再是隐式修复手段）、nginx 1s 回来且入口没留 502，外加一条负向断言：`docker stop` 掉的 Redis 25s 内**确实没**自己回来。真·SIGSEGV/OOM 那条路径仍未验证（本机无法安全注入），解除条件写在 ITER-M5 §6。
 **M5-04 已收口**：这一格改的不是功能，是**一句假话**——9.4 从 v2.0 起写着"单机以仅监听 localhost + compose 内部网络等价收敛"，而 compose 里 11 个宿主端口**一个都没绑回环**、Redis **免密**：同网段任何人 `redis-cli HGETALL sl:tenant:api` 就能拿走全部租户 api_key（那把 key 本身就是 HMAC secret）。它没被任何验收抓到，因为所有脚本都用 127.0.0.1，**从没有一条断言站在"攻击者"的位置看这些端口**。
 现在除入口（80/443/8081）之外的端口全部只绑 `127.0.0.1`；Redis 起 `--requirepass`，而口令只进容器 env：redis-cli 自己会读 `REDISCLI_AUTH`，所以仓库里 20 多处 redis-cli 调用、healthcheck、`make seed` **一行都不用改**，argv 里也不出现明文。
 新验收 `scripts/accept-m5-04.sh`（**13/13**）是本项目第一条**安全类负向断言**，形状是"负向 + 正向对照"两条腿：从宿主非回环地址 `10.210.66.7` 连那 11 个端口必须全部连不上（裸 socket 得 ConnectionRefused），而同一批端口从 `127.0.0.1` 必须全部可用（少了这条，"收窄成功"与"服务挂了"在断言上同形）；三个入口端口对 LAN 仍开放（最容易犯的错是把门一起关上）；无口令的 Redis 被拒、带口令读得到，建链 + 回源写回 + 经 nginx 跳转三条真实路径都通。
@@ -234,4 +233,4 @@ D 段与轮次赛跑，把"还没来得及推"当成"缺口"）：`accept-m3-03`
 没做的另一半照实写在 9.4：组件之间**没有 TLS**、Redis 也**没有** `maxmemory-policy`（默认 noeviction，写满就报错而不是淘汰）。
 **M5-05 已收口**：outbox 的 `status=2`（"要人看"的终态）此前**有指标、没动作**——relay 与定点补偿都只扫 `status=0`，于是运维只剩手工 `UPDATE link_route` 这一条路，而那恰好绕过 8.4 整套 version 条件写。现在补偿入口多一个必须由人点名的开关（`?includeDead=true`，包成 `make outbox-resurrect`），**定时任务永远是 false**：自动捞会让一条坏 payload 重新吃满批次额度，那正是当初置 2 要防的事。两个细节要记：`markDelivered` 的 WHERE 得带上"这一行被扫出来时的状态"（写死 0 的话，死信复活成功也收不到 1，台账与指标互相矛盾）；重放仍走条件写，所以"旧事件不许把路由写回旧值"这条既有性质自动覆盖死信（做成 E 段断言）。`accept-m5-05.sh` **17/17**、`accept-m3-02` 复跑 **62/62**。
 **M5-06 已收口，而这格是"别照单全收评审"的那一格**：`reload()` 确实在 `synchronized` 里查库（已改成 `tryLock` + 旧快照，并把 `result="contended"` 这一位**在构造时注册**——值 0 也要读得到，否则"没发生过"与"没埋点"同形），但评审给的幅度不成立：`doReload()` 在查库**之前**就把 `nextLoadAt` 置到未来，后来的请求在 `snapshot()` 就短路了。把 MySQL 冻住、20 并发实测：修复前也只有 **2/20** 击受影响（p50 与基线同量级、等的那两击约 5s）。所以这次改的是**结构**，不是"消掉一次全实例尖刺"——这句改口同时写进 DESIGN 8.5 与评审存档的事后回填。`accept-m5-06.sh` **7/7**、`accept-m4-08` 复跑 **34/34**。
-**M5 到此收口（M5-00…M5-06 七格全关）**：`make verify` 203 测 0 失败、15 套旧验收 + `drill-8-3.sh` 全表 41/41 + `make demo` 全绿。修完之外的一半也照实在案：组件之间无 TLS、Redis 无 `maxmemory-policy`、无 CI、指标只服务"验收当场 curl"不服务"事后发现"，评审清单里的 F2/F5/F7/F8/F10/F21–F26 全部留在第二波并各带解除条件（见 `docs/DEVELOPMENT_PLAN.md` 二-E 与 `docs/iterations/ITER-M5.md` §6）。
+**M5 到此收口（M5-00…M5-06 七格全关）**：`make verify` 203 测 0 失败、15 套旧验收 + `drill-8-3.sh` 全表 41/41 + `make demo` 全绿。修完之外的一半也照实在案：组件之间无 TLS、Redis 无 `maxmemory-policy`、指标只服务"验收当场 curl"不服务"事后发现"（CI 已经有了：`.github/workflows/ci.yml` 跑 `mvn clean verify` 与前端构建，需要中间件的活体测试自行跳过，验收脚本与压测仍只在本机跑），评审清单里的 F2/F5/F7/F8/F10/F21–F26 全部留在第二波并各带解除条件（见 `docs/DEVELOPMENT_PLAN.md` 二-E 与 `docs/iterations/ITER-M5.md` §6）。

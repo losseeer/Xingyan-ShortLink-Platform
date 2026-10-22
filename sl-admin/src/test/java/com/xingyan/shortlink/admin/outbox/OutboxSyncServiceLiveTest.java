@@ -34,7 +34,7 @@ import static org.junit.jupiter.api.Assumptions.assumeTrue;
  * 谁先拿到这一行都可能（ITER-M3 §4 第一条记过同一类"两个写入方并存"）。终态是两边共同保证的东西，
  * 计数器不是。指标的口径在 {@code scripts/accept-m3-02.sh} 里对着容器的 /actuator/prometheus 断。
  */
-class OutboxSyncServiceIntegrationTest {
+class OutboxSyncServiceLiveTest {
 
     private static final long TENANT = 1001;
     private static LettuceConnectionFactory redisFactory;

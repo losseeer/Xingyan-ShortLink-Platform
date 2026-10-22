@@ -91,7 +91,7 @@ public class DomainPolicy {
         }
     }
 
-    /** 下一次 effective() 强制读表，不等 TTL；人工切换域后调用。 */
+    /** 清掉时间戳，让下一次 effective() 强制读表。当前只有活体测试用它；生产路径靠 refresh-seconds TTL 收敛。 */
     public void invalidate() {
         cachedAt = 0L;
     }

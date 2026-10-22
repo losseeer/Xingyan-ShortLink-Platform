@@ -1,9 +1,9 @@
 <script setup>
-import { computed, ref, watch } from 'vue'
+import { computed, ref } from 'vue'
 import { api } from '../api.js'
 import Chart from '../components/Chart.vue'
 
-const props = defineProps({ from: String, to: String, granularity: String, tenant: String, key: String })
+const props = defineProps({ from: String, to: String, granularity: String, tenant: String })
 const channels = ref([])
 const containers = ref([])
 const conversion = ref({})
@@ -22,9 +22,11 @@ async function load() {
     containers.value = []
   }
 }
-watch(() => props.key, load, { immediate: true })
+// 窗口/租户/粒度变了由壳层换 vnode key 重挂载，所以这里只需要在挂载时取一次数
+load()
 
-// 三档是"互斥的分类"而不是漏斗的三层，所以画条形图并标清楚，不画成上窄下宽的假漏斗
+// 图上只画两档（有效 / 被频控拦下），它们互斥，所以用堆叠条形而不是上窄下宽的假漏斗；
+// 疑似刷量与"被拦"可以重叠（一条点击可同时计入两者），只在下面表格里列
 const option = computed(() => ({
   tooltip: {},
   legend: { data: ['有效', '被频控拦下'] },

@@ -77,8 +77,9 @@ public class StatsService {
             throw new StatsRequestException("from 必须早于 to（窗口左闭右开）");
         }
         Duration span = Duration.between(from, to);
-        if (span.toDays() > maxWindowDays) {
-            throw new StatsRequestException("窗口最长 " + maxWindowDays + " 天，当前 " + span.toDays() + " 天");
+        if (span.compareTo(Duration.ofDays(maxWindowDays)) > 0) {
+            throw new StatsRequestException("窗口最长 " + maxWindowDays + " 天，当前 "
+                    + span.toDays() + " 天 " + span.toHoursPart() + " 小时");
         }
         StatsWindow.Granularity g = StatsWindow.Granularity.from(granularityRaw);
         if (g == null && granularityRaw != null && !granularityRaw.isBlank()) {

@@ -1,4 +1,4 @@
-// 只读接口的取数封装（四条接口见 DESIGN 7.1，可达性与边界见 7.2）
+// 只读统计接口的取数封装，共五条：/links/{code}、/tenants/{id}/links|timeseries|channels、/campaigns/{id}
 const BASE = '/api/v1/stats'
 
 export class ApiError extends Error {
@@ -39,9 +39,4 @@ export const api = {
   tenantTimeseries: (tenant, w) => get(`/tenants/${tenant}/timeseries`, windowParams(w)),
   tenantChannels: (tenant, w) => get(`/tenants/${tenant}/channels`, windowParams(w)),
   campaign: (id, w) => get(`/campaigns/${encodeURIComponent(id)}`, windowParams(w))
-}
-
-// 时间串按后端约定用 ISO 本地形式（'YYYY-MM-DDTHH:mm:ss'）；datetime-local 控件给的就是这个前缀
-export function toBackendInput(local) {
-  return local ? local.length === 16 ? `${local}:00` : local : ''
 }

@@ -84,9 +84,9 @@ echo "  mysql dump=${MYSQL_BYTES} bytes  tables=$(printf '%s\n' "$C1" | wc -l | 
 # ---------- 2. ClickHouse ----------
 # 两张表的"读回来对不对"要用**不同的量**，因为它们的引擎不一样：
 #   click_event        ReplacingMergeTree：合并会折叠重复行 ⇒ 行数不是稳定量，只能给区间
-#   click_stat_minute  SummingMergeTree：合并把同键行折叠、指标相加 ⇒ 行数会掉（实测 387→384），
+#   click_stat_minute  SummingMergeTree：合并把同键行折叠、指标相加 ⇒ 行数会掉，
 #                      但 sum(pv) 这类指标恒定 ⇒ 聚合值才是这张表的可靠锚点（也正是看板读的东西）
-# 所以清单里明细表记行数区间，聚合表记五项指标的备份前后两个值。BACKUP 不是原子的对照点：
+# 所以清单里明细表记行数区间，聚合表记六项指标的备份前后两个值。BACKUP 不是原子的对照点：
 # consumer 一直在追加，因此一律记语句前/语句后两个数，验证时要求落回区间。
 step "clickhouse BACKUP → $CH_IN_CTR"
 AGG_CH='sum(pv), sum(bot_pv), sum(wx_pv), sum(douyin_pv), sum(browser_pv), uniq(uv_state)'

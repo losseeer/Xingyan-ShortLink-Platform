@@ -163,7 +163,7 @@ for _ in $(seq 6); do
   PEERS=$(docker logs xsl-nginx-1 --since 6s 2>&1 | grep -oE '[0-9.]+:8020' | sort -u | wc -l | tr -d ' ')
   [[ "$PEERS" == "2" ]] && break
   note "上游只看到 $PEERS 个地址（容器换了 IP，而数据面 upstream 是静态块）→ 补一次优雅 reload"
-  bash "$REPO_ROOT/scripts/nginx-reload-verified.sh" >/dev/null 2>&1 && RELOAD="需要（一次优雅 reload）"
+  if bash "$REPO_ROOT/scripts/nginx-reload-verified.sh" >/dev/null 2>&1; then RELOAD="需要（一次优雅 reload，已生效）"; else RELOAD="reload 跑过但两个实例仍未同时进轮询"; fi
 done
 check "J4 被摘实例回到轮询" "2" "$PEERS"
 note "J-b 崩溃 → healthy：${RH:-超过 90}s；回轮询是否需要 reload：$RELOAD"

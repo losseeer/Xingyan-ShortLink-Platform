@@ -50,6 +50,7 @@ class IdempotencyFilterTest {
         MockHttpServletRequest request = post("/api/v1/ping", "k-1");
         MockHttpServletResponse response = new MockHttpServletResponse();
         when(valueOps.get("sl:idem:1001:k-1")).thenReturn(null);
+        when(valueOps.setIfAbsent(eq("sl:idem:1001:k-1"), any(String.class), any(Duration.class))).thenReturn(true);
         MockFilterChain chain = new MockFilterChain() {
             @Override
             public void doFilter(jakarta.servlet.ServletRequest req, jakarta.servlet.ServletResponse res) throws IOException {

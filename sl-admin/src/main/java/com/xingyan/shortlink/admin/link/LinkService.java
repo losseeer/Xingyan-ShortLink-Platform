@@ -11,13 +11,13 @@ import com.xingyan.shortlink.common.error.ErrorCode;
 import com.xingyan.shortlink.common.id.SnowflakeIdGenerator;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
-import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.data.redis.core.StringRedisTemplate;
 import org.springframework.http.HttpStatus;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.stereotype.Service;
 
 import java.sql.Timestamp;
+import java.time.Duration;
 import java.time.LocalDateTime;
 import java.util.LinkedHashMap;
 import java.util.List;
@@ -117,14 +117,14 @@ public class LinkService {
             releaseCodeClaim(code);
             throw e;
         }
+        // 路由直写只是加速：链接与 outbox 行在同一事务里已提交，这里失败由补偿链路在下一轮收敛。
+        // 上抛会让租户收到 500 而链接其实已经建成，带同一幂等键重试会用一个新池码再建一条同 URL 的链接。
         try {
             insertRouteAndIndex(code, tenantId, routeJson);
             routeCache.publish(code, routeJson, INITIAL_ROUTE_VERSION);
             consumeFromPool(code);
         } catch (RuntimeException e) {
-            // 主事务已提交，补偿记录已随事务落库，照常上抛
-            log.error("[link] 路由同步失败，outbox 待补偿 code={} tenant={}", code, tenantId, e);
-            throw e;
+            log.error("[link] 路由直写失败，outbox 待补偿 code={} tenant={}", code, tenantId, e);
         }
 
         Map<String, Object> data = new LinkedHashMap<>();
@@ -283,7 +283,9 @@ public class LinkService {
     }
 
     private boolean claimCodeQuietly(String code) {
-        return Boolean.TRUE.equals(redis.opsForValue().setIfAbsent("sl:code:" + code, "claimed"));
+        // 带 TTL：进程在占码之后、提交之前崩溃时，这个键不该永久把该自定义码锁成 409
+        return Boolean.TRUE.equals(redis.opsForValue()
+                .setIfAbsent("sl:code:" + code, "claimed", Duration.ofMinutes(5)));
     }
 
     private void releaseCodeClaim(String code) {

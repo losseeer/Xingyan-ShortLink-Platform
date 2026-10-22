@@ -24,14 +24,14 @@ step() { printf '\n== %s ==\n' "$1"; }
 step "0. 前置检查"
 docker info >/dev/null 2>&1 || { echo "Docker 守护进程未运行：open -a Docker 后重试"; exit 1; }
 MISSING=()
-for m in gateway admin jump consumer; do
+for m in gateway admin jump consumer mock; do
   docker image inspect "xsl/$m:dev" >/dev/null 2>&1 || MISSING+=("xsl/$m:dev")
 done
 [[ ${#MISSING[@]} -gt 0 ]] && { echo "缺镜像：${MISSING[*]}　先执行 make images（宿主 mvn 产物 + JRE，见 scripts/build-images.sh）"; exit 1; }
-echo "OK docker 可用，四个应用镜像就位"
+echo "OK docker 可用，五个应用镜像就位"
 
 # ================= 1. 起全栈 =================
-step "1. 起全栈（十个容器全部 healthy）"
+step "1. 起全栈（十一个容器全部 healthy）"
 $COMPOSE up -d --wait || { echo "up --wait 超时，看 $COMPOSE ps 与 make logs"; exit 1; }
 $COMPOSE ps --format 'table {{.Service}}\t{{.Status}}'
 

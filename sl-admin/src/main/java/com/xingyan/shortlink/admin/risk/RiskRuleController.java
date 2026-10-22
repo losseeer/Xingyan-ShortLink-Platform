@@ -11,14 +11,13 @@ import java.util.List;
 import java.util.Map;
 
 /**
- * 风控规则接口。
+ * 风控规则接口。规则是全局字典（与 {@code xsl_base.tenant}/{@code domain_pool} 同级），因此不读 X-Tenant-Id。
  *
- * 刻意不带 X-Tenant-Id：规则是全局字典（与 {@code xsl_base.tenant}/{@code domain_pool} 同级），不分租户。
- * 这组端点是运维动作，走直连 8030 或经网关的管理面路径，不对看板开放
- * （看板只反代 {@code /api/v1/stats/**}）。
+ * 挂在 {@code /internal/**}：nginx 没有这一前缀的 location（裸 `/` 交给 jump，jump 无此路由），网关也只护
+ * {@code /api/}，所以入口只有 compose 网络内与宿主 127.0.0.1:8030——改一次全局字典不该是租户能力。
  */
 @RestController
-@RequestMapping("/api/v1/risk")
+@RequestMapping("/internal/risk")
 public class RiskRuleController {
 
     private final RiskRuleService rules;

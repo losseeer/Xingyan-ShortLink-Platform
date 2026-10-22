@@ -40,12 +40,13 @@ xsl:
     list-limit-max: ${XSL_STATS_LIMIT_MAX:200}
   ch:
     url: ${XSL_CH_URL:http://localhost:8123/}
-    # 专用账号（deploy/compose/init/clickhouse/users.d/xsl-app-user.xml），default 用户仅限容器内
+    # 专用账号 xsl_app 由 scripts/init-ch-user.sh 在运行时建（口令经 SQL 注入，仓库里没有 users.d 明文文件）
     user: ${XSL_CH_USER:xsl_app}
     password: ${XSL_CH_PASSWORD}
     database: ${XSL_CH_DB:xsl}
   push:
-    # 归因回传（DESIGN 6.3-3 / 7.3，M3-03）。endpoint 为空 = 不投递（只跑取数），本机由 compose 注入
+    # 归因回传（DESIGN 6.3-3 / 7.3）。endpoint 为空时每轮仍会取数，逐租户打告警并把这一批算进汇总的失败数
+    # （`xsl_push_total` 不因此计数）；要彻底停投递置 enabled=false。本机由 compose 注入
     # http://mock:8050/mock/attribution/batches；刻意不把 mock 写成 depends_on：外部平台不该拖住事件消费者。
     enabled: ${XSL_PUSH_ENABLED:true}
     interval-ms: ${XSL_PUSH_INTERVAL:300000}

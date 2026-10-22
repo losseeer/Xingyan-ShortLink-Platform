@@ -17,11 +17,11 @@ export XSL_MYSQL_PASSWORD XSL_REDIS_PASSWORD XSL_CH_PASSWORD GRAFANA_PASSWORD
 
 .PHONY: print-java verify up down ps logs demo outbox-resurrect db-init ch-schema seed ch-init images nginx-reload devenv tls mysql-rotate web console-dist backup restore-verify
 
-# 首次使用：make devenv 生成随机口令（0600），或 cp .env.example .env 后手工填
+# 首次使用：make devenv 生成随机口令（0600），或 cp deploy/compose/.env.example deploy/compose/.env 后手工填
 devenv:
-	@if [ -f $(DEVENV) ]; then echo "$(DEVENV) 已存在，不覆盖（要改口令请手工编辑，再 make mysql-rotate + make ch-init + make up；Redis 口令改了要 make up 让容器重新拿到）"; \
-	else umask 077; printf '# 本机开发栈凭据，不入库。字符集 [A-Za-z0-9._-]。\nXSL_MYSQL_PASSWORD=%s\nXSL_REDIS_PASSWORD=%s\nXSL_CH_PASSWORD=%s\nGRAFANA_PASSWORD=%s\n' \
-		"$$(openssl rand -hex 16)" "$$(openssl rand -hex 16)" "$$(openssl rand -hex 16)" "$$(openssl rand -hex 12)" > $(DEVENV); \
+	@if [ -f $(DEVENV) ]; then echo "$(DEVENV) 已存在，不覆盖（要改口令请手工编辑，再 make mysql-rotate + make ch-init + make up；Redis 口令改了要 make up 让容器重新拿到；旧文件里没有 XSL_IP_SALT 的要补一行，jump 现在缺它就起不来）"; \
+	else umask 077; printf '# 本机开发栈凭据，不入库。字符集 [A-Za-z0-9._-]。\nXSL_MYSQL_PASSWORD=%s\nXSL_REDIS_PASSWORD=%s\nXSL_CH_PASSWORD=%s\nGRAFANA_PASSWORD=%s\nXSL_IP_SALT=%s\n' \
+		"$$(openssl rand -hex 16)" "$$(openssl rand -hex 16)" "$$(openssl rand -hex 16)" "$$(openssl rand -hex 12)" "$$(openssl rand -hex 16)" > $(DEVENV); \
 		echo "已生成 $(DEVENV)（随机口令，权限 0600）"; fi
 
 # 口令不出宿主机 shell：MySQL 容器自己就有 MYSQL_ROOT_PASSWORD（compose 注入），
@@ -67,7 +67,7 @@ seed:
 verify:
 	$(MVN) clean verify
 
-# 应用镜像 = 宿主 mvn 产物 + JRE（M1-10）。compose 里四个服务只引用 tag，不做镜像构建，
+# 应用镜像 = 宿主 mvn 产物 + JRE。compose 里五个应用服务只引用 tag，不做镜像构建，
 # 所以 `up` 之前要先 `make images`（首次或改代码后）。
 images:
 	@bash scripts/build-images.sh --mvn

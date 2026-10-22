@@ -3,9 +3,6 @@ package com.xingyan.shortlink.jump.target;
 import org.springframework.boot.autoconfigure.condition.ConditionalOnProperty;
 import org.springframework.stereotype.Component;
 
-import java.nio.charset.StandardCharsets;
-import java.security.MessageDigest;
-import java.security.NoSuchAlgorithmException;
 
 /**
  * URL Link 的本地 mock。
@@ -27,15 +24,6 @@ public class MockUrlLinkProvider implements UrlLinkProvider {
     }
 
     private static String fingerprint(String raw) {
-        try {
-            byte[] digest = MessageDigest.getInstance("SHA-1").digest(raw.getBytes(StandardCharsets.UTF_8));
-            StringBuilder hex = new StringBuilder(8);
-            for (int i = 0; i < 4; i++) {
-                hex.append(String.format("%02x", digest[i]));
-            }
-            return hex.toString();
-        } catch (NoSuchAlgorithmException e) {
-            throw new IllegalStateException("SHA-1 不可用", e);
-        }
+        return com.xingyan.shortlink.common.hash.ContentDigest.shortSha1(raw);
     }
 }

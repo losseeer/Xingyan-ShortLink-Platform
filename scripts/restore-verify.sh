@@ -10,7 +10,7 @@
 #   ClickHouse   备份目录拷回 allowed_path，`RESTORE … AS xsl.*_vfy` 建**影子表**，比完 count 立刻 DROP
 # 跑完，现有卷与现有表一行都没被动过——这是破坏性最小的能测法，而 `live-untouched` 那条断言就是它的证据。
 #
-# 用法：make restore-verify [deploy/backup/<ts>]（不给参数取最新一份）
+# 用法：BACKUP_DIR=deploy/backup/<ts> make restore-verify（不给 BACKUP_DIR 则取 deploy/backup/ 下最新一份）
 set -uo pipefail
 source "$(dirname "$0")/lib-devenv.sh"
 

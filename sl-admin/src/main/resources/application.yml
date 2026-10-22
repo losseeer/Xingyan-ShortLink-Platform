@@ -8,7 +8,8 @@ spring:
     redis:
       host: ${XSL_REDIS_HOST:localhost}
       port: ${XSL_REDIS_PORT:6380}
-      # M5-04：Redis 里放的是租户 api_key → HMAC secret 的映射，免密等于免鉴权。
+      # Redis 里的 sl:tenant:api 是 field=api_key、value=tenant_id 的映射，免密等于免鉴权。
+      # 当前阶段 HMAC 密钥就是这个 api_key 本身（key/secret 分离未做）。
       password: ${XSL_REDIS_PASSWORD:}
   datasource:
     driver-class-name: org.apache.shardingsphere.driver.ShardingSphereDriver
@@ -22,7 +23,7 @@ xsl:
     capacity: ${XSL_POOL_CAPACITY:5000}
     refill-ratio: 0.2
   admission:
-    # M1 白名单走配置注入（来源 xsl_base.domain_pool 的同步任务与人工审核队列留 M2）
+    # 准入白名单走配置注入；xsl_base.domain_pool 的同步任务与人工审核队列未实现
     allowed-hosts: ${XSL_ALLOWED_HOSTS:mock.ticketsales.test,.xystage.test}
   link:
     base-domain: ${XSL_LINK_BASE_DOMAIN:xy1.test}

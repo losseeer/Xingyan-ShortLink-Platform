@@ -16,7 +16,6 @@ import java.net.URI;
 import java.net.http.HttpClient;
 import java.net.http.HttpRequest;
 import java.net.http.HttpResponse;
-import java.nio.charset.StandardCharsets;
 import java.time.Duration;
 import java.time.LocalDateTime;
 import java.time.format.DateTimeFormatter;
@@ -126,7 +125,8 @@ public class AttributionPushService {
         try {
             byTenant = aggregate(from, to);
         } catch (Exception e) {
-            log.error("[push] 取数失败，本轮放弃（下一轮同一窗口会重投）: {}", e.toString());
+            log.error("[push] 取数失败，窗口 [{}, {}) 本轮放弃（下一轮窗口右移：仍落在回看范围内的分钟由按桶覆盖补投，"
+                    + "跌出范围的不会补）: {}", from, to, e.toString());
             count("error", 1);
             return new Summary(0, 0, 0, 0, 0, 0, 1, 0, from.toString(), to.toString());
         }
@@ -208,8 +208,15 @@ public class AttributionPushService {
             HttpResponse<String> resp = http.send(req, HttpResponse.BodyHandlers.ofString());
             int status = resp.statusCode();
             if (status == 200) {
-                boolean dup = resp.body().contains("\"duplicated\":true")
-                        || resp.body().contains("\"duplicated\": true");
+                boolean dup;
+                try {
+                    dup = mapper.readTree(resp.body()).path("data").path("duplicated").asBoolean(false);
+                } catch (Exception unparsable) {
+                    // 2xx 却读不出 duplicated 位：计 error。默认当"新收"会让幂等吸收在台账里隐身；
+                    // 响应体不是 JSON 或信封里没有 data.duplicated 时走到这里。
+                    count("error", 1);
+                    return Result.ERROR;
+                }
                 count(dup ? "duplicated" : "sent", 1);
                 log.debug("[push] 投递成功 batch_id={} duplicated={}", batchId, dup);
                 return dup ? Result.DUPLICATED : Result.SENT;

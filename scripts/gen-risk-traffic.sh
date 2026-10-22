@@ -229,3 +229,6 @@ done
 
 echo "RESULT gen-risk-traffic campaign=$CAMPAIGN seed=$SEED count=$COUNT rate_limit=$RATE_LIMIT via=$VIA sent=$SENT_TOTAL landed=$landed_total http_429=$BLOCKED codes=${CODE_DIST#,}"
 echo "   清理这批样本：bash scripts/gen-risk-traffic.sh --cleanup $CAMPAIGN"
+# 没落全就非 0 退出：consumer 停、CH 读不到、口令失效都会走到这里，
+# 而以 0 退出时"没数"与"这一类没有流量"在调用方眼里同形。
+(( landed_total >= SENT_TOTAL )) || { echo "FATAL 落地 $landed_total/$SENT_TOTAL，链路没跑通或读不到明细"; exit 1; }

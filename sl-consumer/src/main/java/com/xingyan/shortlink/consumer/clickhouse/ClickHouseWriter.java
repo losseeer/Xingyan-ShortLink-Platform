@@ -70,9 +70,11 @@ public class ClickHouseWriter {
                             String insertSettings,
                             MeterRegistry registry) {
         this.url = url;
-        this.insertUrl = insertSettings.isBlank() || url.contains("?")
+        // URL 自带 query 时续接而不是丢弃：丢掉 insertSettings 等于同时关掉 async_insert 与
+        // wait_for_async_insert，offset 会在服务端确认落盘之前提交。
+        this.insertUrl = insertSettings.isBlank()
                 ? url
-                : url + (url.endsWith("?") ? "" : "?") + insertSettings;
+                : url + (url.contains("?") ? (url.endsWith("?") || url.endsWith("&") ? "" : "&") : "?") + insertSettings;
         this.auth = "Basic " + java.util.Base64.getEncoder().encodeToString(
                 (user + ":" + password).getBytes(StandardCharsets.UTF_8));
         this.database = database;

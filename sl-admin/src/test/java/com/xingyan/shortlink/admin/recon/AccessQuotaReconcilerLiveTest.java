@@ -27,7 +27,7 @@ import static org.junit.jupiter.api.Assumptions.assumeTrue;
  * Redis 权威剩余量要按 {@code used = access_limit − remain} 回写进 {@code link_route.access_used}，
  * 键不在时必须保留上一次快照（否则一次 flush 就把"少放"变成"超放"）。
  */
-class AccessQuotaReconcilerIntegrationTest {
+class AccessQuotaReconcilerLiveTest {
 
     private static LettuceConnectionFactory redisFactory;
     private static StringRedisTemplate redis;

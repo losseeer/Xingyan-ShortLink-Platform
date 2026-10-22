@@ -3,7 +3,7 @@ import { computed, ref, watch } from 'vue'
 import { api } from '../api.js'
 import Chart from '../components/Chart.vue'
 
-const props = defineProps({ from: String, to: String, granularity: String, tenant: String, key: String, campaign: String })
+const props = defineProps({ from: String, to: String, granularity: String, tenant: String, campaign: String })
 const series = ref([])
 const totals = ref({})
 const err = ref('')
@@ -11,9 +11,8 @@ const err = ref('')
 async function load() {
   err.value = ''
   try {
-    // 有 campaign 就走活动趋势（同一套四档口径，只是筛选轴不同），否则用**租户时间序列**那条接口。
-    // 这里以前借用了渠道接口的返回——它没有 series，于是页面显示「这个窗口里没有点击」，
-    // 而后端一切正常、同窗口确实有 254 击。借错接口不会报错，只会让页面撒谎。
+    // 有 campaign 就走活动趋势（同一套四档口径，只是筛选轴不同），否则走租户时间序列接口。
+    // 渠道接口没有 series：借错接口不报错，页面只会显示「这个窗口里没有点击」，而后台确实有量。
     const w = { from: props.from, to: props.to, granularity: props.granularity }
     const d = props.campaign ? await api.campaign(props.campaign, w)
                               : await api.tenantTimeseries(props.tenant, w)
@@ -24,7 +23,9 @@ async function load() {
     series.value = []
   }
 }
-watch(() => `${props.key}|${props.campaign || ''}`, load, { immediate: true })
+// 只有活动是从列表页点进来的：组件不换、campaign 变，所以这一路要 watch。
+// 窗口/租户/粒度的变化由壳层换 vnode key 重挂载处理，挂载即取数。
+watch(() => props.campaign, load, { immediate: true })
 
 const buckets = computed(() => series.value.map(s => (s.bucket || '').slice(5, 16).replace('T', ' ')))
 const option = computed(() => ({
@@ -54,10 +55,10 @@ const option = computed(() => ({
       </div>
       <Chart :option="option" testid="dual-chart" />
       <p class="hint">
-        三条都读<strong>事实位</strong>，不读 <code>risk_score</code>：「被拦」是 <code>risk_flags</code> 的第 0 位（频控真的拦下过这一击），
-        「疑似刷量」是 <code>is_bot</code>（命中规则的分之和过了阈值，阈值与每条规则的分值都在 <code>xsl_base.risk_rule</code> 里，可改可不重启）。
-        <code>risk_score</code> 只用于展示与排序。所以三条相加<strong>可以大于</strong>「点击」——
-        一条既被频控拦下又被判成刷量的点击同时进后两档（口径见 DESIGN 6.4）。
+        三条都读事实位，不读 <code>risk_score</code>：「被拦」是 <code>risk_flags</code> 的第 0 位（频控真的拦下过这一击），
+        「疑似刷量」是 <code>is_bot</code>（命中规则的分之和过了阈值，阈值与每条规则的分值都在 <code>xsl_base.risk_rule</code> 里，改完不用重启）。
+        <code>risk_score</code> 只用于展示与排序。所以三条相加可以大于「点击」——
+        一条既被频控拦下又被判成刷量的点击同时进后两档。
       </p>
       <table data-testid="dual-rows">
         <thead><tr><th>时间桶</th><th class="n">点击</th><th class="n">UV</th><th class="n">有效</th>

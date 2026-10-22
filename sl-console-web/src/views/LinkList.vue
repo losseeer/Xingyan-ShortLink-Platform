@@ -1,8 +1,8 @@
 <script setup>
-import { ref, watch } from 'vue'
+import { ref } from 'vue'
 import { api } from '../api.js'
 
-const props = defineProps({ from: String, to: String, granularity: String, tenant: String, key: String })
+const props = defineProps({ from: String, to: String, granularity: String, tenant: String })
 const links = ref([])
 const totals = ref({})
 const page = ref({})
@@ -25,7 +25,8 @@ async function load() {
     busy.value = false
   }
 }
-watch(() => props.key, load, { immediate: true })
+// 窗口/租户/粒度变了由壳层换 vnode key 重挂载，所以这里只需要在挂载时取一次数
+load()
 </script>
 
 <template>
@@ -33,7 +34,7 @@ watch(() => props.key, load, { immediate: true })
     <h2>点击统计列表 <small>（窗口内<strong>有点击</strong>的短码）</small></h2>
     <p class="hint">
       这一页读的是 ClickHouse 的点击明细，不是链接台账：<code>origin_url</code>、状态、过期时间那些管理面字段要 HMAC，
-      看板不放密钥（DESIGN 7.2）。所以标题刻意不叫"链接管理"。
+      看板不放任何签名密钥。所以标题刻意不叫"链接管理"。
     </p>
     <div class="cards">
       <div class="card"><span>点击 pv</span><b data-testid="total-pv">{{ totals.pv ?? '—' }}</b></div>

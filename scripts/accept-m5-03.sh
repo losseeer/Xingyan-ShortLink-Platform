@@ -1,14 +1,14 @@
 #!/usr/bin/env bash
 # M5-03 验收（有状态容器的重启策略，DESIGN 8.3「应用容器崩溃」那一行的另一半；外部评审 F15）。
 #
-# 修之前：七个应用容器是 `restart: always`，五个有状态容器**一条策略都没有**。
-# 后果只在守护进程或宿主机重启时露出来——应用回来了、数据库没回来，应用对着死库空转，
-# 而"修好它"这件事一直是 `make up` 顺手做的（所以没人把它当成缺陷）。
+# 被测形状：六个应用容器是 `restart: always`，五个有状态容器是 `unless-stopped`。
+# 策略缺失的后果只在守护进程或宿主机重启时才显现——应用回来了、数据库没回来，应用对着死库空转；
+# 而 `make up` 会顺手把它修好，所以没有脚本报过这件事。
 #
 # 断言分三条，缺一条就成了转述：
 #   S1 配置面：跑着的容器上真正生效的策略（docker inspect），不是 compose 文件里写了什么。
 #   S2 手法自证：先证明"kill -9 1"不是崩溃注入——它打不进容器内的 PID 1，容器根本没死。
-#   S3 自愈：让 PID 1 **自己退出**（SIGTERM；SIGKILL 打不进 namespaced init，本机实测，见 S2）后 RestartCount 自己 +1——
+#   S3 自愈：让 PID 1 自己退出（SIGTERM；SIGKILL 打不进 namespaced init，见 S2）后 RestartCount 自己 +1——
 #      RestartCount 是"Docker 拉的"与"我手动 start 的"唯一的区分证据，光看回到 running 会把它读成假的。
 #   S5 不自愈的那一半：`docker stop` 之后 25s 内**不许**自己回来。这是策略本身的语义
 #      （ITER-M3 实测：always 与 unless-stopped 都不覆盖人为停止），写清楚免得下一个人把它当 bug 去"修"。
@@ -128,7 +128,7 @@ for c in ${APP[@]+"${APP[@]}"}; do
   p="$(policy "$c")"
   [[ "$p" == "always" ]] || BAD_POLICY="$BAD_POLICY $c=$p"
 done
-check "S1 五个状态容器=unless-stopped、七个应用容器=always" "none" "${BAD_POLICY:-none}"
+check "S1 五个状态容器=unless-stopped、六个应用容器=always" "none" "${BAD_POLICY:-none}"
 check "S1b kafka-init 保持不重启（一次性任务）" "no" "$(policy xsl-kafka-init-1)"
 note "策略读自 docker inspect（HostConfig.RestartPolicy.Name），compose 文件里写了不算——没 make up 就是旧容器的策略"
 

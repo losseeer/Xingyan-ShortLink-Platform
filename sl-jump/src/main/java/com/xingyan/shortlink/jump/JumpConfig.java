@@ -3,6 +3,7 @@ package com.xingyan.shortlink.jump;
 import com.xingyan.shortlink.common.id.SnowflakeIdGenerator;
 import com.xingyan.shortlink.common.route.UaClassifier;
 import com.xingyan.shortlink.common.route.UaFeature;
+import org.springframework.beans.factory.annotation.Value;
 import org.springframework.boot.context.properties.ConfigurationProperties;
 import org.springframework.boot.context.properties.EnableConfigurationProperties;
 import org.springframework.context.annotation.Bean;
@@ -16,10 +17,10 @@ import java.util.List;
 @EnableConfigurationProperties(JumpConfig.UaProperties.class)
 public class JumpConfig {
 
-    /** xy_click_id 生成：节点号用 SecureRandom 取，与 admin 冲突概率可忽略。 */
+    /** xy_click_id 生成：节点号由部署身份算出（compose 给 jump-1/jump-2），重启后仍互不相同；没有身份才回落到随机。 */
     @Bean
-    SnowflakeIdGenerator snowflakeIdGenerator() {
-        return new SnowflakeIdGenerator();
+    SnowflakeIdGenerator snowflakeIdGenerator(@Value("${XSL_INSTANCE:}") String instance) {
+        return SnowflakeIdGenerator.forInstance(instance);
     }
 
     /**

@@ -16,8 +16,9 @@ import java.util.List;
 import java.util.stream.Collectors;
 
 /**
- * ClickEvent 本地磁盘重试队列：Kafka 发送失败的原始 JSON 按天落 JSONL，重放成功后整文件删除。
- * 不做逐行回写，重放中再失败由回调重新 append；摘取到重放之间进程崩溃会丢整个文件。
+ * ClickEvent 的本地磁盘队列（项目内称 WAL）：Kafka 发送失败或序列化失败的原始 JSON 按天落 JSONL。
+ * 只在失败后写入，不是 write-ahead log——正常发送不落盘。不做逐行回写，重放中再失败由回调重新 append；
+ * take() 摘取时就把文件删掉，所以重放途中进程崩溃会丢掉整个文件（send 回调还没成功的那一段没有第二次机会）。
  */
 @Component
 public class WalQueue {

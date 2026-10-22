@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # ClickHouse 应用账号幂等初始化：口令只在运行时进 SQL，仓库里不留明文。
-# 取代原先的 users.d/xsl-app-user.xml —— 那种写法只能把口令写死在文件里。
+# 口令只经 SQL 在运行时写入：users.d 那种配置文件只能把口令落成明文留在仓库里。
 # 全新卷与已有卷同一条路径：CREATE IF NOT EXISTS 建号，ALTER 同步口令，GRANT 赋权。
 source "$(dirname "$0")/lib-devenv.sh"
 

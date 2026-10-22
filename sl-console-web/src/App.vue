@@ -28,6 +28,9 @@ const tenant = ref('1001')
 const preset = reactive({ value: '24h' })
 const gran = ref('')
 
+// 换窗口/租户/粒度就换 vnode key，三页因此重挂载并重新取数；页面自己不必再 watch 这些入参
+const token = computed(() => `${preset.value}|${tenant.value}|${gran.value}`)
+
 const params = computed(() => {
   const now = new Date()
   const stamp = (d) => new Date(d.getTime() - d.getTimezoneOffset() * 60000).toISOString().slice(0, 19)
@@ -36,7 +39,7 @@ const params = computed(() => {
   const from = preset.value === 'today'
     ? stamp(new Date(now.getFullYear(), now.getMonth(), now.getDate()))
     : stamp(new Date(now.getTime() - spans[preset.value]))
-  return { from, to, granularity: gran.value, tenant: tenant.value, key: `${preset.value}|${tenant.value}|${gran.value}` }
+  return { from, to, granularity: gran.value, tenant: tenant.value }
 })
 </script>
 
@@ -66,9 +69,9 @@ const params = computed(() => {
       </label>
     </div>
   </header>
-  <component :is="current" v-bind="params" :campaign="campaign" />
+  <component :is="current" v-bind="params" :key="token" :campaign="campaign" />
   <footer class="foot">
-    数据只读自 ClickHouse 明细（<code>click_event FINAL</code>）。窗口上限 8 天由实测决定，
-    长窗口请用 <code>scripts/recon-attribution.sh</code>；DESIGN 6.4 / 7.2。
+    数据只读自 ClickHouse 明细（<code>click_event FINAL</code>）。窗口上限默认 8 天，由后端
+    <code>xsl.stats.max-window-days</code> 决定；长窗口请用 <code>scripts/recon-attribution.sh</code>。
   </footer>
 </template>

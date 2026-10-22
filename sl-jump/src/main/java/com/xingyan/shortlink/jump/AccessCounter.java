@@ -14,14 +14,16 @@ import java.util.List;
 import java.util.Map;
 
 /**
- * access_limit 剩余次数原子扣减，键 {@code sl:cnt:{code}}。
+ * access_limit 剩余次数原子扣减，键 {@code sl:cnt:{code}}，播种时带 {@code KEY_TTL_SECONDS} 秒 TTL。
  * Lua 返回 {@code -1} 表示配额耗尽，{@code -2} 表示键缺失、需要按快照重建。
+ * 键不绑定路由版本，所以管理面改小上限后最多还要等一个 TTL 才生效；到期走的是既有的重建路径。
  */
 @Component
 public class AccessCounter {
 
     private static final Logger log = LoggerFactory.getLogger(AccessCounter.class);
     private static final long SEEDED_BY_CALLER_MISSING = -2L;
+    private static final int KEY_TTL_SECONDS = 3600;
 
     private static final RedisScript<Long> CONSUME = new DefaultRedisScript<>("""
             local v = redis.call('GET', KEYS[1])
@@ -30,7 +32,7 @@ public class AccessCounter {
               if seed < 0 then
                 return -2
               end
-              redis.call('SET', KEYS[1], seed)
+              redis.call('SET', KEYS[1], seed, 'EX', tonumber(ARGV[2]))
               v = seed
             end
             local n = tonumber(v)
@@ -70,7 +72,8 @@ public class AccessCounter {
 
     private Long execute(String code, long seed) {
         try {
-            return redis.execute(CONSUME, List.of("sl:cnt:" + code), String.valueOf(seed));
+            return redis.execute(CONSUME, List.of("sl:cnt:" + code),
+                    String.valueOf(seed), String.valueOf(KEY_TTL_SECONDS));
         } catch (Exception e) {
             registry.counter("xsl_jump_access_counter_total", "result", "degraded_allow").increment();
             log.warn("[jump] 配额扣减不可用，本次放行 code={}: {}", code, e.toString());

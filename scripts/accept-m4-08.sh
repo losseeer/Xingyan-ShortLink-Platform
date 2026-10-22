@@ -49,20 +49,20 @@ metric() { local v; v=$(curl -s -m 8 "$1/actuator/prometheus" 2>/dev/null | grep
 in_list() { echo "$1" | tr ',' '\n' | sed "s/^[^=]*=/'/; s/$/'/" | paste -sd, - | sed 's/^/(/; s/$/)/'; }
 
 # 断言跑在哪一段都要求两份字典能读回来；先各存一份开局状态，退出时复原
-read_rules() { curl -s -m 10 "$ADMIN/api/v1/risk/rules" > "$RULES_JSON"; }
+read_rules() { curl -s -m 10 "$ADMIN/internal/risk/rules" > "$RULES_JSON"; }
 restore_rules() {
   python3 -c "
 import json
 d=json.load(open('$RULES_ORIG'))['data']
 json.dump({'rules':d['rules']},open('/tmp/m408-restore.json','w'),ensure_ascii=False)" 2>/dev/null || return 0
-  curl -s -m 10 -X PUT "$ADMIN/api/v1/risk/rules" -H 'Content-Type: application/json' --data-binary @/tmp/m408-restore.json >/dev/null
+  curl -s -m 10 -X PUT "$ADMIN/internal/risk/rules" -H 'Content-Type: application/json' --data-binary @/tmp/m408-restore.json >/dev/null
 }
 restore_features() {
   python3 -c "
 import json
 d=json.load(open('$FEATURES_ORIG'))['data']
 json.dump({'features':[f for f in d['features'] if f['key']!='m408_bogus_key']},open('/tmp/m408-restore-f.json','w'),ensure_ascii=False)" 2>/dev/null || return 0
-  curl -s -m 10 -X PUT "$ADMIN/api/v1/ua/features" -H 'Content-Type: application/json' --data-binary @/tmp/m408-restore-f.json >/dev/null
+  curl -s -m 10 -X PUT "$ADMIN/internal/ua/features" -H 'Content-Type: application/json' --data-binary @/tmp/m408-restore-f.json >/dev/null
 }
 set_rule() { # set_rule <type> <enabled> [score]
   python3 -c "
@@ -73,7 +73,7 @@ for r in d['rules']:
         r['enabled']=int(sys.argv[2])
         if len(sys.argv)>3 and sys.argv[3]: r['score']=int(sys.argv[3])
 json.dump({'rules':d['rules']},open('/tmp/m408-put.json','w'))" "$1" "$2" "${3:-}"
-  curl -s -m 10 -X PUT "$ADMIN/api/v1/risk/rules" -H 'Content-Type: application/json' --data-binary @/tmp/m408-put.json >/dev/null
+  curl -s -m 10 -X PUT "$ADMIN/internal/risk/rules" -H 'Content-Type: application/json' --data-binary @/tmp/m408-put.json >/dev/null
   read_rules
   verify_rule "$1" "$2" "${3:-}"
 }
@@ -94,7 +94,7 @@ import json
 d=json.load(open('$RULES_JSON'))['data']
 for r in d['rules']: r['enabled']=0
 json.dump({'rules':d['rules']},open('/tmp/m408-put.json','w'))"
-  curl -s -m 10 -X PUT "$ADMIN/api/v1/risk/rules" -H 'Content-Type: application/json' --data-binary @/tmp/m408-put.json >/dev/null
+  curl -s -m 10 -X PUT "$ADMIN/internal/risk/rules" -H 'Content-Type: application/json' --data-binary @/tmp/m408-put.json >/dev/null
   read_rules
   n=$(count_enabled_rules)
   [[ "$n" == "0" ]] || { echo "FAIL 四条规则没有全部关掉（还剩 $n 条）——B 段不可信"; fail=$((fail+1)); }
@@ -223,8 +223,8 @@ trap 'restore_rules; restore_features; sweep' EXIT
 
 echo "== M4-08 反作弊层验收  campaign前缀=$CAM_BASE  每类 $COUNT 击  限额 $RATE_LIMIT  阈值 $THRESHOLD  段落[$SECTIONS] =="
 read_rules
-curl -s -m 10 "$ADMIN/api/v1/risk/rules" > "$RULES_ORIG"
-curl -s -m 10 "$ADMIN/api/v1/ua/features" > "$FEATURES_ORIG"
+curl -s -m 10 "$ADMIN/internal/risk/rules" > "$RULES_ORIG"
+curl -s -m 10 "$ADMIN/internal/ua/features" > "$FEATURES_ORIG"
 python3 -c "
 import json
 d=json.load(open('$RULES_JSON'))['data']['rules']
@@ -238,11 +238,9 @@ echo; echo "-- A 逐击 0 容差（分类 == 本脚本独立实现的那份算�
 use_campaign a
 C=$(gen); n=$(dump_events "$C")
 check "A-landed-every-hit" "$((COUNT * 6))" "$n"
-if python3 "$RECON_PY" "$HITS" "$RULES_JSON" "$EVENTS" "$THRESHOLD" > /tmp/m408-a.out 2>&1; then
-  truthy "A-per-event-zero-tolerance" 1 "$(tail -1 /tmp/m408-a.out)"
-else
-  echo "FAIL A-per-event-zero-tolerance"; fail=$((fail+1)); sed 's/^/     · /' /tmp/m408-a.out | head -10
-fi
+python3 "$RECON_PY" "$HITS" "$RULES_JSON" "$EVENTS" "$THRESHOLD" > /tmp/m408-a.out 2>&1; rc=$?
+truthy "A-per-event-zero-tolerance" "$([[ $rc -eq 0 ]] && echo 1)" "$(tail -1 /tmp/m408-a.out)"
+[[ $rc -eq 0 ]] || sed 's/^/     · /' /tmp/m408-a.out | head -10
 check "A-headless-bit1-only-class" "$COUNT" "$(bitcount "$(echo "$C" | grep -o 'headless=[^,]*')" 2)"
 check "A-idc-bit3-zero(默认关)"      0        "$(bitcount "$(echo "$C" | grep -o 'idc=[^,]*')"      8)"
 check "A-noreferer-bit2-zero(默认关)" 0        "$(bitcount "$(echo "$C" | grep -o 'noreferer=[^,]*')" 4)"
@@ -293,11 +291,9 @@ use_campaign d-on
 C=$(gen); c2=$(code_of "$C" idc)
 check "D-on-idc-bit3-all" "$COUNT" "$(CHQ "SELECT count() FROM xsl.click_event FINAL WHERE short_code='$c2' AND bitAnd(risk_flags,8)=8")"
 n=$(dump_events "$C")
-if python3 "$RECON_PY" "$HITS" "$RULES_JSON" "$EVENTS" "$THRESHOLD" > /tmp/m408-d.out 2>&1; then
-  truthy "D-recon-with-idc-on" 1 "$(tail -1 /tmp/m408-d.out)"
-else
-  echo "FAIL D-recon-with-idc-on"; fail=$((fail+1)); sed 's/^/     · /' /tmp/m408-d.out | head -8
-fi
+python3 "$RECON_PY" "$HITS" "$RULES_JSON" "$EVENTS" "$THRESHOLD" > /tmp/m408-d.out 2>&1; rc=$?
+truthy "D-recon-with-idc-on" "$([[ $rc -eq 0 ]] && echo 1)" "$(tail -1 /tmp/m408-d.out)"
+[[ $rc -eq 0 ]] || sed 's/^/     · /' /tmp/m408-d.out | head -8
 set_rule idc_cidr 0
 use_campaign d-off
 C=$(gen); c2=$(code_of "$C" idc)
@@ -343,11 +339,9 @@ note "注入完先等 ${REFRESH_SECONDS}s 过 TTL，再打第一击（那一次�
 sleep "$REFRESH_SECONDS"
 use_campaign f-dirty
 C=$(gen); n=$(dump_events "$C")
-if python3 "$RECON_PY" "$HITS" "$RULES_JSON" "$EVENTS" "$THRESHOLD" > /tmp/m408-f.out 2>&1; then
-  truthy "F-dirty-rows-do-not-change-verdict" 1 "$(tail -1 /tmp/m408-f.out)"
-else
-  echo "FAIL F-dirty-rows-do-not-change-verdict"; fail=$((fail+1)); sed 's/^/     · /' /tmp/m408-f.out | head -8
-fi
+python3 "$RECON_PY" "$HITS" "$RULES_JSON" "$EVENTS" "$THRESHOLD" > /tmp/m408-f.out 2>&1; rc=$?
+truthy "F-dirty-rows-do-not-change-verdict" "$([[ $rc -eq 0 ]] && echo 1)" "$(tail -1 /tmp/m408-f.out)"
+[[ $rc -eq 0 ]] || sed 's/^/     · /' /tmp/m408-f.out | head -8
 a1r=$(metric "$J1" 'xsl_jump_risk_rule_unusable_total'); a2r=$(metric "$J2" 'xsl_jump_risk_rule_unusable_total')
 a1u=$(metric "$J1" 'xsl_jump_ua_feature_unusable_total'); a2u=$(metric "$J2" 'xsl_jump_ua_feature_unusable_total')
 truthy "F-risk-rule-unusable-counted-on-both" "$( [[ $((a1r-b1r)) -ge 1 && $((a2r-b2r)) -ge 1 ]] && echo 1 || echo 0 )" \

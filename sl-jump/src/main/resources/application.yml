@@ -43,7 +43,7 @@ spring:
 
 xsl:
   jump:
-    # 跳转形态（DESIGN 6.2「真开关」，M2-33 起是条件装配而不是注释）：
+    # 跳转形态（DESIGN 6.2）由条件装配决定，不是注释：
     #   dynamic（默认）= 按 route_json.rules 做一级决策，四类 target 各自决定 302 还是中间页；
     #   direct302      = 回退形态，永远 302 到 origin_url，任何请求都不返回 200 HTML。
     # 回退只需要改一个环境变量：XSL_JUMP_MODE=direct302。两个实现共用同一条决策链（频控/配额/事件顺序不变）。
@@ -57,6 +57,7 @@ xsl:
     click-topic: ${XSL_CLICK_TOPIC:shortlink-click}
     wal-dir: ${XSL_JUMP_WAL_DIR:./data/jump-wal}
     wal-replay-ms: ${XSL_JUMP_WAL_REPLAY_MS:15000}
+    # 盐必须是部署侧的值：compose 用 ${XSL_IP_SALT:?} 强制注入，这里那个默认只服务宿主机 java -jar
     ip-salt: ${XSL_IP_SALT:local-dev-salt}
     # Redis 键丢失时的冷重建缓冲（DESIGN 8.4「宁可少放不可超放」）：
     # 播种值 = access_limit − 快照已用 − 本缓冲，缓冲要盖住一个对账周期内没进快照的扣减量。
@@ -66,22 +67,22 @@ xsl:
       enabled: ${XSL_JUMP_RL_ENABLED:true}
       window-seconds: ${XSL_JUMP_RL_WINDOW:60}
       permits-per-window: ${XSL_JUMP_RL_PERMITS:60}
-    # UA 特征表（M2-32，DESIGN 6.2）：按声明顺序取首个子串命中，全不中 → unknown。
+    # UA 特征表（DESIGN 6.2）：按声明顺序取首个子串命中，全不中 → unknown。
     # key 是词汇表值（同时是 route 条件值与 click_event.device_type/os），必须落在枚举里，
     # 配错会在启动时抛异常；tokens 才是 UA 里的实际串（"月度更新"在单机的等价物就是改这里）。
     # 顺序是语义：wechat 要先于 qq（微信 UA 里也可能带 QQ 系串），ios/android 要先于 desktop
     #（Android UA 含 "linux"、iPad UA 含 "like mac os x"）。
-    # 行为评分（M4-03/04，DESIGN 5.3 第 3 层）。规则本身在 xsl_base.risk_rule 里，这里只有两个开关：
+    # 行为评分（DESIGN 5.3 第 3 层）。规则本身在 xsl_base.risk_rule 里，这里只有两个开关：
     # 读多频繁、多少分算 bot。为什么数据面要读字典库：不读就无从评分；但只读一份带 TTL 的内存快照，
-    # 跳转路径一个数据库往返都不加（与 M3-10 的选域同一取舍）。MySQL 挂时留用上一次的快照并计
+    # 跳转路径一个数据库往返都不加（与选域同一取舍）。MySQL 挂时留用上一次的快照并计
     # xsl_jump_risk_snapshot_total{result="stale"}，绝不出现"数据库一抖、bot 比例归零"。
     risk:
       refresh-seconds: ${XSL_RISK_REFRESH_SECONDS:30}
       is-bot-threshold: ${XSL_RISK_IS_BOT_THRESHOLD:40}
     ua:
-      # M4-05：下面这份表是**启动初值与兜底**，运行期真源是 xsl_base.ua_feature（每 refresh-seconds 刷一次，
+      # 下面这份表是启动初值与回退值，运行期真源是 xsl_base.ua_feature（每 refresh-seconds 刷一次，
       # 并收 xsl:risk:evict 广播）。读不到库就沿用上一份——特征这边不能退回"空表"，
-      # 那等于所有流量都判成 unknown、动态路由静默全走 default（理由见 DESIGN 6.2 M4-05 那条）。
+      # 那等于所有流量都判成 unknown、动态路由静默全走 default（理由见 DESIGN 6.2 特征表那一节）。
       refresh-seconds: ${XSL_UA_REFRESH_SECONDS:30}
       containers:
         - key: wechat

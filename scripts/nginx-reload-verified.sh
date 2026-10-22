@@ -1,12 +1,10 @@
 #!/usr/bin/env bash
-# nginx reload 的"确认真的解析到新地址"检查（M2-36）。
+# nginx reload 后的核对：确认两个 jump 实例都真的进了轮询，否则以非 0 退出。
 #
-# 背景：数据面 upstream 是静态块 + keepalive，nginx 只在启动/reload 时用当时 DNS 的结果，
-# 之后不再重解析。`make up` 末尾的 reload 通常够用，但当一次 up 里 jump 被反复重建
-# （验收脚本切形态、连续 up），reload 的时机可能落在换 IP 之前 —— 结果是对着旧 IP 打，
-# 表现为 connect timeout / Host is unreachable，nginx 把该实例临时摘掉 5s，客户端侧却仍全是 302。
-# 也就是说：**用户看不见故障，只有负载分布悄悄偏了**（本机实测：60 击里旧 IP 只分到 15）。
-# 这类"看起来成功"的失败最贵，所以补一把可跑的核对。
+# 数据面 upstream 是静态块 + keepalive，nginx 只在启动/reload 时解析一次，之后不再重解析。
+# `make up` 末尾的 reload 通常够用，但一次 up 里 jump 被反复重建时（验收切形态、连续 up），
+# reload 的时机可能落在换 IP 之前：nginx 对着旧 IP 打，把该实例临时摘掉 5s，
+# 客户端侧仍全是 302——故障看不见，只有负载分布偏了。这一步就是把那个偏差别当成成功。
 set -uo pipefail
 
 IP="${NGINX_ENTRY_IP:-127.0.0.1}"
@@ -14,7 +12,7 @@ PORT="${NGINX_PORT:-80}"
 COMPOSE="docker compose -f $(cd "$(dirname "$0")/.." && pwd)/deploy/compose/docker-compose.yml"
 
 # 只数"日志里出现过几个上游地址"是不够的：reload 前的旧地址还在日志窗口里，
-# 一个实例真坏了也能凑出 2 个来。所以拿**当前**容器地址逐个比对。
+# 一个实例真坏了也能凑出 2 个来。所以拿当前容器地址逐个比对。
 wanted() { local ids
   ids=$($COMPOSE ps -q jump-1 jump-2 2>/dev/null)   # 服务名以 compose 为准（不是 jump）
   [[ -n "$ids" ]] || { echo 'ERROR 取不到 jump-1/jump-2 容器 id（compose 里服务名改了？这个检查本身就会失效）' >&2; exit 1; }
@@ -52,11 +50,10 @@ if [[ -n "$miss" ]]; then
 fi
 
 if [[ -n "$miss" ]]; then
-  echo "警告：reload 后这些**当前** jump 地址一次都没被轮到：$(tr '\n' ' ' <<<"$miss")"
+  echo "FAIL：reload 后这些当前 jump 地址一次都没被轮到：$(tr '\n' ' ' <<<"$miss")"
   echo "      多半是 nginx 仍记着旧地址或该实例被 max_fails 临时摘除——查："
   echo "        docker logs xsl-nginx-1 --since 1m | grep -i upstream"
   echo "      本次日志里的上游地址：$(tr '\n' ' ' <<<"$seen")"
-else
-  echo "nginx 已 reload，当前 jump 实例都在轮询里：$(tr '\n' ' ' <<<"$want")"
+  exit 1
 fi
-exit 0
+echo "nginx 已 reload，当前 jump 实例都在轮询里：$(tr '\n' ' ' <<<"$want")"

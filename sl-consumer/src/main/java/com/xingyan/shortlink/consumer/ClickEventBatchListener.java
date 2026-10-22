@@ -46,7 +46,8 @@ public class ClickEventBatchListener {
                 batch.add(mapper.readValue(r.value(), ClickEvent.class));
             } catch (Exception e) {
                 dropped.increment();
-                log.error("[consume] 脏消息丢弃 offset={}", r.offset());
+                log.error("[consume] 脏消息丢弃 partition={} offset={} reason={}",
+                        r.partition(), r.offset(), e.toString());
             }
         }
         Exception last = null;
@@ -57,7 +58,9 @@ public class ClickEventBatchListener {
                 break;
             } catch (Exception e) {
                 last = e;
-                Thread.sleep(500L * attempt);
+                if (attempt < 3) {
+                    Thread.sleep(500L * attempt);
+                }
             }
         }
         if (last != null) {

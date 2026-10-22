@@ -2,7 +2,6 @@ package com.xingyan.shortlink.common.security;
 
 import java.nio.charset.StandardCharsets;
 import java.security.MessageDigest;
-import java.security.NoSuchAlgorithmException;
 import java.util.HexFormat;
 import javax.crypto.Mac;
 import javax.crypto.spec.SecretKeySpec;
@@ -46,12 +45,7 @@ public final class HmacSigner {
     }
 
     public static String sha256Hex(byte[] data) {
-        try {
-            return HexFormat.of().formatHex(MessageDigest.getInstance("SHA-256").digest(
-                    data == null ? new byte[0] : data));
-        } catch (NoSuchAlgorithmException e) {
-            throw new IllegalStateException("SHA-256 unavailable", e);
-        }
+        return com.xingyan.shortlink.common.hash.ContentDigest.sha256Hex(data);
     }
 
     public static boolean timestampInWindow(long timestampMillis, long nowMillis) {

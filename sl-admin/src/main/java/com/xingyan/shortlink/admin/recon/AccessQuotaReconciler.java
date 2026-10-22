@@ -79,11 +79,14 @@ public class AccessQuotaReconciler {
                 String code = (String) part.get(i)[0];
                 int limit = (Integer) part.get(i)[1];
                 String raw = i < remains.size() ? remains.get(i) : null;
-                if (raw == null) {
-                    noKey++;          // 键还没被创建（链接没被点过）或已被清走：保留上一次快照
+                Integer remain = parseRemain(raw);
+                if (remain == null) {
+                    // 键还没被创建（链接没被点过）、已被清走，或值读不出数：
+                    // 这几种都算"没有可用的权威值"，保留上一次快照。按 0 写会把已耗配额复活成满额。
+                    noKey++;
                     continue;
                 }
-                int used = Math.max(limit - parseInt(raw, limit), 0);
+                int used = Math.max(limit - remain, 0);
                 int n = jdbc.update("UPDATE link_route SET access_used = ?, access_used_at = NOW() "
                         + "WHERE short_code = ? AND access_used <> ?", used, code, used);
                 if (n > 0) {
@@ -100,11 +103,14 @@ public class AccessQuotaReconciler {
         return new Summary(targets.size(), updated, unchanged, noKey);
     }
 
-    private static int parseInt(String s, int fallback) {
+    private static Integer parseRemain(String s) {
+        if (s == null) {
+            return null;
+        }
         try {
-            return Integer.parseInt(s.trim());
-        } catch (Exception e) {
-            return fallback;
+            return Integer.valueOf(s.trim());
+        } catch (NumberFormatException e) {
+            return null;
         }
     }
 }

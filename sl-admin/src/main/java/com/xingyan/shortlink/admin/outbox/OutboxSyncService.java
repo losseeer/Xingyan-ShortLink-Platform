@@ -171,7 +171,6 @@ public class OutboxSyncService {
             if (stored == null) {
                 jdbc.update("INSERT INTO link_route (short_code, route_json, version) VALUES (?, CAST(? AS JSON), ?)",
                         e.code(), routeJson, version);
-                ensureTenantIndex(e.code(), e.tenantId());
                 outcome = Outcome.INSERTED;
                 authoritative = new Snapshot(routeJson, version);
             } else {
@@ -179,6 +178,9 @@ public class OutboxSyncService {
                 authoritative = stored;
             }
         }
+        // 索引成对补齐与 outcome 无关：创建时可能"路由写成了、索引没写成"，那种事件只会走 SUPERSEDED，
+        // 只在 INSERTED 分支补就留一个永不收敛的半状态（跳转 302 正常、租户按码读自己的链接永远 404）。
+        ensureTenantIndex(e.code(), e.tenantId());
         routeCache.publish(e.code(), authoritative.json(), authoritative.version());
         return outcome;
     }

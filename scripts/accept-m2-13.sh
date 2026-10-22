@@ -4,8 +4,8 @@
 #   B. 维度隔离：同 IP 换 code 不受影响；不同来源 IP 各自独立计数
 #   C. 伪造不可绕：经 nginx 时自带 X-Forwarded-For / X-Real-IP 不改变身份（安全断言）
 #   D. 顺序证据：被频控拦下的请求不消耗 access_limit（余数 = 上限 − 放行数）
-#   E. 事件仍记录：被拦的击进 ClickHouse 且 **risk_flags 的 bit0 置位**（M4-07 起 blocked_pv 读这一位；
-#      旧写法 risk_score=25 在本部署里给出同一个数，但它是"分数恰好只有一种来源"的巧合，不能当判据）
+#   E. 事件仍记录：被拦的击进 ClickHouse 且 risk_flags 的 bit0 置位（blocked_pv 读这一位；
+#      risk_score=25 在本部署里给出同一个数，但那是"分数恰好只有一种来源"的巧合，不能当判据）
 #   F. 窗口滑过后恢复放行
 #   G. 配额对账（M2-12）：Redis 权威值镜像进 MySQL；丢键后按快照收口而不是回到满额
 #   H. Redis 停机（放最后）：跳转不跌零，频控退化为进程内计数并带 mode=local 指标（DESIGN 8.3）

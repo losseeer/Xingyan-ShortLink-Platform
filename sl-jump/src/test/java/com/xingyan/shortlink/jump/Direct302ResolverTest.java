@@ -58,13 +58,12 @@ class Direct302ResolverTest {
                 .setPropertyNamingStrategy(com.fasterxml.jackson.databind.PropertyNamingStrategies.SNAKE_CASE);
         ClickEventProducer producer = new ClickEventProducer(kafka, wal, mapper,
                 new SimpleMeterRegistry(), "shortlink-click");
-        // 分类器用的是最小表：本文件只验证"分类结果进了事件"，特征表本身由 UaFeatureTableTest 对着
-        // shipped 的 application.yml 验（真实 UA 样本重放）
+        // 本文件只验证分类结果进了事件，只挂最小特征表；真实 UA 样本的判定由 UaFeatureTableTest 对着 shipped 表验
         UaClassifier uaClassifier = new UaClassifier(
                 List.of(new UaFeature("wechat", List.of("micromessenger"))),
                 List.of(new UaFeature("ios", List.of("iphone"))));
         io.micrometer.core.instrument.simple.SimpleMeterRegistry riskReg = new io.micrometer.core.instrument.simple.SimpleMeterRegistry();
-        // 规则表在单测里不连库：给一份固定快照（生产默认那两条），评分分支本身由 RiskScorerTest 对着快照测
+        // 规则表在单测里不连库：给一份固定快照（生产默认那两条），评分分支由 RiskScorerTest 对着快照测
         resolver = new Direct302Resolver(routes, counter, rateLimiter, producer, new SnowflakeIdGenerator(),
                 mapper, new SimpleMeterRegistry(), com.xingyan.shortlink.jump.ua.UaFeatureSource.fixed(
                         uaClassifier, new SimpleMeterRegistry()), new MockUrlLinkProvider(),
@@ -153,7 +152,7 @@ class Direct302ResolverTest {
         assertEquals(HttpStatus.FOUND, resolver.resolve("lim00001", null).status());
     }
 
-    /** DESIGN 5.2 步骤序（v2.3.0）：频控命中就不该再消耗配额，否则刷量能把链接配额自己烧光。 */
+    /** 频控排在配额之前：命中频控就不该再消耗配额，否则刷量能把链接配额耗尽。 */
     @Test
     void rateLimitedReturns429AndDoesNotConsumeQuota() {
         when(routes.find("rl00001")).thenReturn(Optional.of(rc(0, null, 100)));
@@ -164,7 +163,7 @@ class Direct302ResolverTest {
         verify(counter, never()).tryConsume(any(), org.mockito.ArgumentMatchers.anyInt());
     }
 
-    /** 被拦下的点击仍要进事件流，否则看板只看到流量凭空消失，看不到被拦掉的那部分。 */
+    /** 被拦下的点击仍要进事件流，否则流量在数据上只是凭空消失，看不到被拦掉的那部分。 */
     @Test
     void rateLimitedClickStillPublishesEvent() {
         when(routes.find("rl00002")).thenReturn(Optional.of(rc(0, null, null)));
@@ -174,10 +173,10 @@ class Direct302ResolverTest {
         verify(kafka).send(cap.capture());
         String ev = String.valueOf(cap.getValue().value());
         assertTrue(ev.contains("\"risk_score\":25"), ev);
-        // M4-02：判定依据的版本从跳转路径就要带上（没有它，"改了特征表"在数据上和"没改"一样）
+        // 判定依据的版本从被拦这一击也要带上
         assertTrue(ev.contains("\"feature_version\":\"ua-"), ev);
-        // 被拦的点击压根没生成跳转目标，也就没有 xy_click_id —— 空串，不是现场编一个
-        // （编出来的 id 会让对账以为"这一击到过落地页"）
+        // 被拦的点击没有跳转目标，也就没有 xy_click_id：留空串而不是现场生成一个，
+        // 生成的 id 会让对账以为这一击到过落地页
         assertTrue(ev.contains("\"click_id\":\"\""), ev);
     }
 
@@ -191,8 +190,8 @@ class Direct302ResolverTest {
     }
 
     /**
-     * M2-32：UA 分类要落进事件的 {@code device_type/os}（CH 的容器漏斗与 M2-35 的取数依据）。
-     * 未识别给 {@code unknown} 而不是空串——统计侧需要分得开"没带 UA"与"带了但认不出"。
+     * UA 分类要落进事件的 device_type 与 os。未识别记为 unknown 而不是空串：
+     * 空串是这列没填，unknown 是填了但认不出。
      */
     @Test
     void clickEventCarriesUaClassification() {
@@ -209,17 +208,14 @@ class Direct302ResolverTest {
         String identified = String.valueOf(captor.getAllValues().get(0).value());
         assertTrue(identified.contains("\"device_type\":\"wechat\""), identified);
         assertTrue(identified.contains("\"os\":\"ios\""), identified);
-        // M3-01：正常跳转的点击必须带对账键（值就是 Location 上的 xy_click_id）
+        // 正常跳转的点击必须带对账键，值就是 Location 上的 xy_click_id
         assertTrue(identified.contains("\"click_id\":\"c"), identified);
         String noUa = String.valueOf(captor.getAllValues().get(1).value());
         assertTrue(noUa.contains("\"device_type\":\"unknown\""), noUa);
         assertTrue(noUa.contains("\"os\":\"unknown\""), noUa);
     }
 
-    /**
-     * 回退开关的可证伪面：{@code direct302} 下就算快照里带着 app_scheme 规则，
-     * 也一定还是 302、绝不返回 200 中间页（M2-35 的开关验证段断言的是同一件事，只是走活体链路）。
-     */
+    /** direct302 下即使快照里带着 app_scheme 规则也一律 302，绝不返回 200 中间页；活体链路验同一件事。 */
     @Test
     void directModeIgnoresRulesAndNeverRendersPage() {
         var withRules = new RouteConfig("https://mock.ticketsales.test/show/1", 1001, 1, null, null, 0, 1,

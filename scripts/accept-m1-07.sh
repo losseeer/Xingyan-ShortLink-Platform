@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # M1-07 验收脚本：302 Location 正确 / 不存在→404+空值标记 / 停用→403 / 过期·超限→410 /
 # 冷码回源后二查命中缓存（metrics xsl_jump_route_lookup_total{level="db"} 不再增长佐证）。
-# 口径：直连 sl-jump:8020（/s/**→jump 的 nginx 接线在 M1-10）；fixture 直插物理分片。
+# 口径：直连 sl-jump:8020；fixture 直插物理分片。
 set -uo pipefail
 source "$(dirname "$0")/lib-devenv.sh"   # 口令从 deploy/compose/.env 注入，脚本里不写明文
 JUMP="${JUMP:-http://localhost:8020}"
@@ -19,7 +19,7 @@ route_json() { # route_json <status> <expire|null> <limit|null>
   printf '{"origin_url":"%s","tenant_id":1001,"redirect_type":1,"expire_time":%s,"access_limit":%s,"status":%s,"version":1}' "$ORIGIN" "$2" "$3" "$1"
 }
 
-# Java String.hashCode → 物理库（INLINE: Math.abs(hashCode)%2），与 sl-jump 的 sharding.yaml 完全一致
+# Java String.hashCode → 物理库：abs(hashCode) % 2，与 sl-jump 的 sharding.yaml 一致
 phys_db() {
   python3 -c "
 s='$1'

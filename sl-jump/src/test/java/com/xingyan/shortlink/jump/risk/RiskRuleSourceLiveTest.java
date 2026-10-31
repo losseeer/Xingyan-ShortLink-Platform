@@ -15,16 +15,15 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.junit.jupiter.api.Assumptions.assumeTrue;
 
 /**
- * 规则快照源（M4-03，DESIGN 5.3/8.4）。活体：本机 xsl_base 不可达或缺口令则跳过。
+ * 规则快照源的活体验收：本机 xsl_base 不可达或缺口令则跳过。
  *
- * <p>这里验的是三件"错了不会报错"的事：
- * ① 表改了以后<b>要</b>换版本（不换就等于规则从来没生效）；
- * ② 认不出的 rule_type 要<b>计数并跳过</b>而不是让整份快照作废；
- * ③ 一次读取要留下 {@code xsl_jump_risk_snapshot_total{result="fresh"}} 这个痕迹——
- * 没有它，"jump 到底有没有在读规则表"只能靠猜（M3-02 定的规矩：写下的指标必须被读到过）。
+ * <p>这里验的是三件错了不会报错的事：① 表改了以后要换版本，不换就等于规则从来没生效；
+ * ② 认不出的 rule_type 要计数并跳过，而不是让整份快照作废；
+ * ③ 一次读取要在 {@code xsl_jump_risk_snapshot_total{result="fresh"}} 上留痕，
+ * 指标写了就要能被读到，否则只能靠猜 jump 有没有在读规则表。
  *
- * <p>测试期间库里会短暂出现一行 {@code bogus_type}。此时<b>部署中的 jump 实例也会读到它</b>，
- * 行为与这里断言的一致：跳过 + 计数，不影响任何一条真实判定（这正是"跳过而不是炸"的意义）。
+ * <p>测试期间库里会短暂出现一行 bogus_type，此时部署中的 jump 实例也会读到它，
+ * 行为与这里断言的一致：跳过并计数，不影响任何一条真实判定。
  */
 class RiskRuleSourceLiveTest {
 

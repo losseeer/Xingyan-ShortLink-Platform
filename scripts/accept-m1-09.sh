@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# M1-09 验收（DEVELOPMENT_PLAN 验收列）：
+# M1-09 验收：
 # 创建→模拟点击 N=1000→CH count() FINAL 一致；Kafka 不可达期间点击→WAL 有记录→恢复重放后总数一致。
 # 前置：sl-admin(8030)/sl-jump(8020)/sl-consumer(8040) 已起，compose kafka/clickhouse 健康。
 set -uo pipefail
@@ -11,8 +11,8 @@ CH='http://127.0.0.1:8123/'
 TENANT=1001
 N_MAIN=${N_MAIN:-1000}
 N_OUTAGE=${N_OUTAGE:-200}
-# M1-10 起 jump 容器化：WAL 落在 jump-1 的 bind mount 上（compose 文件同级的 data/ 目录），
-# 用脚本自身位置解析，避免从不同 cwd 调用时找不到目录。
+# jump 容器化后 WAL 落在 jump-1 的 bind mount 上（compose 文件同级的 data/ 目录）；
+# 按仓库根解析，避免从不同 cwd 调用时找不到目录。
 WAL_DIR="${WAL_DIR:-$REPO_ROOT/deploy/compose/data/jump-wal/jump-1}"
 KAFKA_CTR="${KAFKA_CTR:-xsl-kafka-1}"
 
@@ -22,8 +22,8 @@ check() { if [[ "$2" == "$3" ]]; then echo "PASS $1 ($3)"; ((pass++)); else echo
 
 # 1) 创建带归因的链接（origin 带 query+fragment，顺带证明拼接插在 # 前）
 RUN=$(python3 -c 'import time;print(int(time.time()))')
-# rate_limit_per_minute 给到 10 万：本脚本要在一分钟内对同一 code 打 1000+ 击（M2-11 起
-# 频控默认 60 次/分钟/来源 IP，不给这个字段就会从第 61 击起全变 429，测的就不是链路了）。
+# rate_limit_per_minute 要给足：本脚本对同一 code 连打上千击，默认频控阈值会把多出来的点击
+# 全变成 429，测到的就不是链路而是频控。
 BODY=$(cat <<JSON
 {"origin_url":"https://mock.ticketsales.test/e2e-m109?ticket=1#top",
  "channel_id":"c-m109","campaign_id":"p-m109-$RUN","promoter_id":"pr-7","redirect_type":1,
@@ -43,11 +43,10 @@ for p in "channel_id=c-m109" "campaign_id=p-m109-$RUN" "promoter_id=pr-7" "xy_cl
 done
 [[ "$LOC" == *"#top" ]] && { echo "PASS fragment-at-tail"; ((pass++)); } || { echo "FAIL fragment-at-tail: $LOC"; ((fail++)); }
 
-# 2b) M3-01 对账键：URL 上的 xy_click_id 必须与事件里的 click_id 是同一个串
-#     （"点击 ↔ 订单"能对上的前提就是这句；只断 URL 有参数、或只断库里有列，都挡不住两边不同源）
-# 用 bash 自己的展开取这个值：
-#  - xy_click_id 是 fragment 前最后一个参数，所以要同时截掉 & 和 #（只截 & 会把 "#top" 吞进来）
-#  - 别在这里嵌 python：双引号里再套单引号字符类，那个 ' 会提前闭合字符串（本次就是这么翻车的）
+# 2b) 对账键：URL 上的 xy_click_id 必须与事件里的 click_id 是同一个串；
+#     只断 URL 有参数、或只断库里有列，都证明不了两边同源。
+# 取值用 bash 展开（xy_click_id 是 fragment 前最后一个参数，需同时截掉 & 和 #）；
+# 这里不嵌 python：双引号里再套单引号字符类会提前闭合字符串。
 CID=${LOC##*xy_click_id=}
 CID=${CID%%[#&]*}
 if [[ -n "$CID" ]]; then echo "PASS click-id-extracted ($CID)"; ((pass++)); else echo "FAIL click-id-extracted: $LOC"; ((fail++)); fi
@@ -63,7 +62,7 @@ check "click-id-landed-in-clickhouse" 1 "$LANDED"
 LOC2=$(curl -s -o /dev/null -w '%{redirect_url}' "$JUMP/s/$CODE?utm_source=douyin&evil=1")
 [[ "$LOC2" == *"utm_source=douyin"* && "$LOC2" != *"evil"* ]] && { echo "PASS utm-passthrough"; ((pass++)); } || { echo "FAIL utm-passthrough: $LOC2"; ((fail++)); }
 
-# 4) 批量点击 N_MAIN（并发 16 线程，跳跳转记录不跟随）
+# 4) 批量点击 N_MAIN（多线程，不跟随跳转）
 clicks() { # clicks <n> <tag>
 python3 - "$1" "$JUMP" "$CODE" "$2" <<'PY'
 import sys, threading, urllib.request
@@ -87,8 +86,7 @@ PY
 }
 clicks "$N_MAIN" main
 
-# 5) 端到端可见 <60s：CH count FINAL 达到 N_MAIN+2（前面手工 3 击中 2 次计入 main 前？）——精确口径：
-#    手工点击产生了 3 条事件（步骤 2 两次 + 步骤 3 一次）
+# 5) 端到端可见时限：EXPECTED = N_MAIN + 前面手工点击产生的事件数（步骤 2 与步骤 3）
 EXPECTED=$((N_MAIN + 3))
 DEADLINE=$(( $(date +%s) + 60 ))
 CNT=0
@@ -105,11 +103,9 @@ SV=$(curl -s "$STATS/api/v1/stats/links/$CODE" | python3 -c "import json,sys;pri
 check "stats-api-consistent" "$EXPECTED" "$SV"
 
 # 7) Kafka 故障演练：pause broker→N_OUTAGE 击→WAL 出现记录→resume→重放→总数一致
-# WAL 落盘是异步的（spring-kafka 的投递回调里才 append，delivery.timeout 2s），
-# 而 15s 重放任务又会把在途文件整份摘走重发——所以"WAL 里有没有行"不是一个稳态量。
-# 之前只 sleep 4 后看一次，慢一点就误判成 0 行（收口后回归实测到偶发 FAIL，
-# 而同一轮的 final count 精确等于期望值，证明兜底与重放都是好的）。改成故障窗口内
-# 边打边采样、取峰值：断言的是"兜底曾接住多少条"，而不是"某个瞬间还剩多少条"。
+# WAL 落盘是异步的（spring-kafka 在投递回调里才 append），重放任务又会把在途文件整份摘走重发，
+# 所以"WAL 里有多少行"不是稳态量。这里在故障窗口内边打边采样取峰值：
+# 断言的是"兜底接住过多少条"，而不是"某个瞬间还剩多少条"。
 docker pause "$KAFKA_CTR" >/dev/null || { echo "FATAL pause"; exit 1; }
 clicks "$N_OUTAGE" outage &
 CLICK_JOB=$!
@@ -120,7 +116,7 @@ while kill -0 "$CLICK_JOB" 2>/dev/null; do
   sleep 1
 done
 wait "$CLICK_JOB"
-# 回调有 2s 投递超时，批次打完再补采样 8s，覆盖最后几条落盘
+# 投递回调有超时，批次打完再补采样几轮，覆盖最后几条落盘
 for _ in $(seq 8); do
   n=$(cat "$WAL_DIR"/click-event-*.log 2>/dev/null | wc -l | tr -d ' ')
   [[ "${n:-0}" -gt "$WAL_PEAK" ]] && WAL_PEAK=$n
@@ -147,7 +143,7 @@ done
 check "total-after-replay" "$((EXPECTED + N_OUTAGE + 1))" "$TOTAL"
 WAL_FINAL=$(cat "$WAL_DIR"/click-event-*.log 2>/dev/null | wc -l | tr -d ' ')
 if [ "${WAL_FINAL:-0}" -le 2 ]; then echo "PASS wal-drained ($WAL_FINAL lines)"; ((pass++)); else echo "FAIL wal-drained: $WAL_FINAL lines 残留"; ((fail++)); fi
-# 丢失率首证：期望 vs 实际（重复由 event_id 幂等消化，FINAL 计数恰等）
+# 丢失率证据：期望 vs 实际（重复由 event_id 幂等消化，FINAL 计数恰等）
 echo "note: loss-rate evidence expected=$((EXPECTED + N_OUTAGE + 1)) actual=$TOTAL"
 
 echo "== $pass passed, $fail failed =="

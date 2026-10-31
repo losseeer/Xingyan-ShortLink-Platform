@@ -20,7 +20,7 @@ if [[ "${1:-}" == "--mvn" ]]; then
 fi
 
 # 每个镜像单独一个极小 context（只放 Dockerfile + app.jar）：
-# 直接用仓库根当 context 会把 target/ 下四个 fat jar 全部上传给 daemon，白等几十秒。
+# 直接用仓库根当 context 会把 target/ 下的 fat jar 全部上传给 daemon，多等几十秒。
 CTX="$(mktemp -d)"
 trap 'rm -rf "$CTX"' EXIT
 
@@ -32,7 +32,7 @@ for m in "${MODULES[@]}"; do
   cp deploy/docker/Dockerfile.app "$dir/Dockerfile"
   cp "$jar" "$dir/app.jar"
   image="xsl/${m#sl-}:$TAG"
-  # BASE_IMAGE 可覆盖：内网/离线时换成已本地存在的 JRE 镜像（见 ITER-M1 环境记录）
+  # BASE_IMAGE 可覆盖：内网/离线时换成已本地存在的 JRE 镜像
   docker build -q --build-arg MODULE="$m" \
     ${BASE_IMAGE:+--build-arg BASE_IMAGE=$BASE_IMAGE} \
     -t "$image" "$dir" >/dev/null

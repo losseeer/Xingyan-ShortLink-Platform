@@ -8,18 +8,19 @@ spring:
     redis:
       host: ${XSL_REDIS_HOST:localhost}
       port: ${XSL_REDIS_PORT:6380}
-      # M5-04：Redis 里放的是租户 api_key → HMAC secret 的映射，免密等于免鉴权。
+      # sl:tenant:api 是 field=api_key、value=tenant_id 的映射，而 api_key 当前同时就是 HMAC 密钥，
+      # 免密等于免鉴权。
       password: ${XSL_REDIS_PASSWORD:}
       # Lettuce 默认命令超时 60s、连接超时 10s：Redis 一挂，跳转就要在请求线程里等十几秒，
-      # 8.3 的"降级"就变成"卡死"。压到 500ms——正常路径用不到，只有故障时才付出这一次等待。
+      # "降级"就变成"卡死"。压到 500ms——正常路径用不到，只有故障时才付出这一次等待。
       timeout: ${XSL_REDIS_TIMEOUT:500ms}
       connect-timeout: ${XSL_REDIS_CONNECT_TIMEOUT:500ms}
   datasource:
     driver-class-name: org.apache.shardingsphere.driver.ShardingSphereDriver
     url: jdbc:shardingsphere:classpath:sharding.yaml?placeholder-type=environment
-    # M5-02：这一层是**外层逻辑池**，下面 sharding.yaml 的 ds0/ds1 是内层物理池。
-    # 只压内层是不够的——MySQL 被冻住（TCP 还连着但不回包）时，实测一次回源要等"外层借连接 + 内层借连接
-    # + 驱动 socketTimeout"三段，加起来能把跳转拖到 nginx 的 10s 上限（504）。外层默认是 30s。
+    # 这一层是外层逻辑池，sharding.yaml 里的 ds0/ds1 是内层物理池，两层都要限时：
+    # MySQL 被冻住（TCP 还连着但不回包）时，一次回源要等"外层借连接 + 内层借连接 + 驱动 socketTimeout"三段，
+    # 加起来能把跳转拖到 nginx 的 10s 上限（504）；外层默认是 30s。
     hikari:
       connection-timeout: ${XSL_JUMP_DB_BORROW_TIMEOUT_MS:1000}
   jackson:
@@ -27,11 +28,11 @@ spring:
   kafka:
     bootstrap-servers: ${XSL_KAFKA_BOOTSTRAP:localhost:9094}
     producer:
-      # M1 本机口径：短超时让故障快速转 WAL；acks=all + 重试由 M1-11 压测调参
+      # 短超时让故障快速转 WAL；acks=all + 重试保住投递语义，调参以压测为准
       acks: all
-      # M2-21 批量参数：点击事件 JSON 约 0.5–1KB，攒 64KB / 5ms 再发。
-      # 这不会给跳转加延迟——send 是异步的（返回 future，由 sender 线程攒批），
-      # 请求路径上唯一可能被卡住的点是 buffer.memory 满时的 max.block.ms（保持 1000ms）。
+      # 点击事件 JSON 约 0.5–1KB，攒 64KB / 5ms 再发。这不会给跳转加延迟——
+      # send 是异步的（返回 future，由 sender 线程攒批），请求路径上唯一可能被卡住的点是
+      # buffer.memory 满时的 max.block.ms（保持 1000ms）。
       batch-size: ${XSL_KAFKA_BATCH_SIZE:65536}
       buffer-memory: ${XSL_KAFKA_BUFFER_MEMORY:33554432}
       compression-type: ${XSL_KAFKA_COMPRESSION:lz4}
@@ -43,12 +44,12 @@ spring:
 
 xsl:
   jump:
-    # 跳转形态（DESIGN 6.2）由条件装配决定，不是注释：
+    # 跳转形态由 xsl.jump.mode 条件装配决定：
     #   dynamic（默认）= 按 route_json.rules 做一级决策，四类 target 各自决定 302 还是中间页；
     #   direct302      = 回退形态，永远 302 到 origin_url，任何请求都不返回 200 HTML。
-    # 回退只需要改一个环境变量：XSL_JUMP_MODE=direct302。两个实现共用同一条决策链（频控/配额/事件顺序不变）。
+    # 回退只需改 XSL_JUMP_MODE=direct302；两个实现共用同一条决策链（频控/配额/事件顺序不变）。
     mode: ${XSL_JUMP_MODE:dynamic}
-    # 小程序 URL Link 的生成方：本期只有 mock（返回确定性假链接，可被 UA 重放断言）。
+    # 小程序 URL Link 的生成方：当前只有 mock（返回确定性假链接，可被 UA 重放断言）；
     # 真实实现落地时提供另一个 UrlLinkProvider bean 并把这里改成 urllink。
     urllink:
       provider: ${XSL_JUMP_URLLINK_PROVIDER:mock}
@@ -57,34 +58,31 @@ xsl:
     click-topic: ${XSL_CLICK_TOPIC:shortlink-click}
     wal-dir: ${XSL_JUMP_WAL_DIR:./data/jump-wal}
     wal-replay-ms: ${XSL_JUMP_WAL_REPLAY_MS:15000}
-    # 盐必须是部署侧的值：compose 用 ${XSL_IP_SALT:?} 强制注入，这里那个默认只服务宿主机 java -jar
+    # 盐必须是部署侧的值：compose 用 ${XSL_IP_SALT:?} 强制注入，这里那个默认只服务宿主机 java -jar。
     ip-salt: ${XSL_IP_SALT:local-dev-salt}
-    # Redis 键丢失时的冷重建缓冲（DESIGN 8.4「宁可少放不可超放」）：
+    # Redis 键丢失时的冷重建缓冲（宁可少放不可超放）：
     # 播种值 = access_limit − 快照已用 − 本缓冲，缓冲要盖住一个对账周期内没进快照的扣减量。
     access-rebuild-buffer: ${XSL_JUMP_CNT_REBUILD_BUFFER:100}
-    # 频控（DESIGN 5.3 第 2 层）：链接可用 route_json.rate_limit_per_minute 覆盖全局阈值
+    # 频控（第 2 层）：链接可用 route_json.rate_limit_per_minute 覆盖全局阈值
     rate-limit:
       enabled: ${XSL_JUMP_RL_ENABLED:true}
       window-seconds: ${XSL_JUMP_RL_WINDOW:60}
       permits-per-window: ${XSL_JUMP_RL_PERMITS:60}
-    # UA 特征表（DESIGN 6.2）：按声明顺序取首个子串命中，全不中 → unknown。
-    # key 是词汇表值（同时是 route 条件值与 click_event.device_type/os），必须落在枚举里，
-    # 配错会在启动时抛异常；tokens 才是 UA 里的实际串（"月度更新"在单机的等价物就是改这里）。
-    # 顺序是语义：wechat 要先于 qq（微信 UA 里也可能带 QQ 系串），ios/android 要先于 desktop
-    #（Android UA 含 "linux"、iPad UA 含 "like mac os x"）。
-    # 行为评分（DESIGN 5.3 第 3 层）。规则本身在 xsl_base.risk_rule 里，这里只有两个开关：
-    # 读多频繁、多少分算 bot。为什么数据面要读字典库：不读就无从评分；但只读一份带 TTL 的内存快照，
-    # 跳转路径一个数据库往返都不加（与选域同一取舍）。MySQL 挂时留用上一次的快照并计
-    # xsl_jump_risk_snapshot_total{result="stale"}，绝不出现"数据库一抖、bot 比例归零"。
+    # 行为评分（第 3 层）：规则本身在 xsl_base.risk_rule，这里只有两个开关——刷新周期、多少分算 bot。
+    # 数据面要读字典库才无从评分，但只读一份带 TTL 的内存快照，跳转路径一个数据库往返都不加（与选域同一取舍）。
+    # MySQL 挂时沿用上一次快照并计 xsl_jump_risk_snapshot_total{result="stale"}，绝不出现"数据库一抖、bot 比例归零"。
     risk:
       refresh-seconds: ${XSL_RISK_REFRESH_SECONDS:30}
       is-bot-threshold: ${XSL_RISK_IS_BOT_THRESHOLD:40}
     ua:
       # 下面这份表是启动初值与回退值，运行期真源是 xsl_base.ua_feature（每 refresh-seconds 刷一次，
-      # 并收 xsl:risk:evict 广播）。读不到库就沿用上一份——特征这边不能退回"空表"，
-      # 那等于所有流量都判成 unknown、动态路由静默全走 default（理由见 DESIGN 6.2 特征表那一节）。
+      # 并收 xsl:risk:evict 广播）。读不到库就沿用上一份——特征不能退回空表，
+      # 那等于所有流量都判成 unknown、动态路由静默全走 default。
       refresh-seconds: ${XSL_UA_REFRESH_SECONDS:30}
       containers:
+        # 按声明顺序取首个子串命中，全不中 → unknown，顺序就是语义：wechat 要先于 qq（微信 UA 也可能带 QQ 系串），
+        # ios/android 要先于 desktop（Android UA 含 "linux"、iPad UA 含 "like mac os x"）。
+        # key 是词汇表值（同时是 route 条件值与 click_event.device_type/os 的取值），必须落在枚举里，配错启动即抛异常；tokens 才是 UA 里的实际串。
         - key: wechat
           tokens: [micromessenger]
         - key: douyin
@@ -113,6 +111,5 @@ management:
       instance: ${XSL_INSTANCE:local}
     distribution:
       percentiles:
-        # M2-00 诊断插桩：把"服务端处理耗时"与 wrk 的端到端时延分开看，
-        # 才能判断 P99 的尾巴在 jump 里还是在链路（nginx/排队/同机争抢）上。
+        # 把服务端处理耗时与压测工具的端到端时延分开看，才能判断 P99 的尾巴在 jump 里还是在链路上（nginx/排队/同机争抢）。
         http.server.requests: 0.5,0.95,0.99,0.999

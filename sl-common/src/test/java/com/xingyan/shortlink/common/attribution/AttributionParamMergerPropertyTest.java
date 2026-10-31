@@ -20,8 +20,8 @@ import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 /**
- * M1-08 验收（DEVELOPMENT_PLAN）：任意 origin_url 带 query/编码字符/# 片段时，
- * 拼接结果可被 java.net.URI 正确解析且原参数无损；注入样本（& / %26 伪造参数）不改变语义。
+ * 任意 origin_url 带 query/编码字符/# 片段时，拼接结果可被 java.net.URI 正确解析且原参数无损；
+ * 注入样本（& / %26 伪造参数）不改变语义。
  */
 class AttributionParamMergerPropertyTest {
 

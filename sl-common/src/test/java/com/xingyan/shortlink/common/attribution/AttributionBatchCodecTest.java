@@ -11,7 +11,7 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 
 /**
  * 回传契约的地基：发送端与接收端必须逐字符算出同一个 checksum 与 batch_id。
- * 这里钉的是"什么会让 id 变、什么不会"——幂等与迟到覆盖两条语义都建立在这上面（DESIGN 7.3 ②⑤）。
+ * 钉住"什么会让 id 变、什么不会"，幂等与迟到覆盖都建立在这上面。
  */
 class AttributionBatchCodecTest {
 
@@ -59,8 +59,7 @@ class AttributionBatchCodecTest {
         String id = AttributionBatchCodec.batchId(1001, FROM, TO,
                 List.of(stat("cp-1", "ch-wechat", M1, 9, 7, 8, 1)));
         assertTrue(id.startsWith("xsl-1001-202610111232-202610111236-"), id);
-        // xsl_mock.attribution_batch.batch_id 是 VARCHAR(64)：超长会在插入时被截断或报错（严格模式下报错），
-        // 而这条断言就是防止以后有人往 id 里再加一段而把它撑爆
+        // batch_id 落在 VARCHAR(64) 列里，超长会在插入时被截断或报错
         assertTrue(id.length() <= 64, "batch_id 长度 " + id.length() + " 超出列宽 64");
     }
 
@@ -72,7 +71,7 @@ class AttributionBatchCodecTest {
 
     @Test
     void canonicalUsesUtcEpochForMinutes() {
-        // 分钟要落成 epoch 秒而不是格式化串：两侧时区或秒位省略都会让同一个桶算出两个 id（假重复投递）
+        // 分钟落成 UTC epoch 秒而非格式化串：时区或秒位差异会让同一个桶算出两个 id
         String canonical = AttributionBatchCodec.canonical(List.of(stat("cp", "ch", M1, 1, 1, 1, 0)));
         assertEquals("cp|ch|" + M1.toEpochSecond(java.time.ZoneOffset.UTC) + "|1|1|1|0", canonical);
     }

@@ -1,14 +1,13 @@
 #!/usr/bin/env bash
-# M3-09（DESIGN 8.3 第六行）：证明 deploy/backup/<ts>/ 里那堆字节**真能读回来**。
+# M3-09：证明 deploy/backup/<ts>/ 里那堆字节真能读回来。
 #
-# 为什么要有这个脚本，而不是相信 mysqldump 退出码 0：一份从没被读回来过的备份等于没有备份——
-# 这是运维里最贵的一类错觉。本脚本断言的就是那句验收口径：
+# 不能只信 mysqldump 的退出码 0：从没被读回来过的备份等于没有备份。本脚本的断言口径是
 # 读回来的行数 == 备份那一刻清单里的行数。
 #
-# 两边的做法都刻意避开现有数据（DEVELOPMENT_PLAN「M3-09 落地口径」第 7 条）：
+# 两边的做法都刻意避开现有数据：
 #   MySQL        dump 灌进一次性容器（数据目录 = tmpfs、不发布端口、--rm 用完即销毁）
-#   ClickHouse   备份目录拷回 allowed_path，`RESTORE … AS xsl.*_vfy` 建**影子表**，比完 count 立刻 DROP
-# 跑完，现有卷与现有表一行都没被动过——这是破坏性最小的能测法，而 `live-untouched` 那条断言就是它的证据。
+#   ClickHouse   备份目录拷回 allowed_path，RESTORE … AS xsl.*_vfy 建影子表，比完 count 立刻 DROP
+# 现有卷与现有表一行都不动；`live-untouched` 那条断言就是这一点的证据。
 #
 # 用法：BACKUP_DIR=deploy/backup/<ts> make restore-verify（不给 BACKUP_DIR 则取 deploy/backup/ 下最新一份）
 set -uo pipefail
@@ -48,12 +47,11 @@ cleanup_mysql() { docker stop "$VFY_MYSQL" >/dev/null 2>&1 || true; }
 trap cleanup_mysql EXIT
 
 # SQL 走 `-e "$1"`：少了 -e，`docker exec … sh -c '… mysql "$@"' _ "SELECT 1"` 会把整条语句
-# 当成**数据库名**递给 mysql（ERROR 1049 Unknown database 'SELECT 1'），症状长得像服务器连不上。
+# 当成数据库名递给 mysql（ERROR 1049 Unknown database 'SELECT 1'），症状像服务器连不上。
 VQ() { docker exec "$VFY_MYSQL" sh -c 'exec mysql -uroot -N -B -e "$1"' _ "$1" 2>&1 | tr -d '\r'; }
-# 就绪判据不能用 "ready for connections" 计数：正式服务器一起动，X Plugin 与 mysqld 各打一行同样
-# 的字样，两次就凑满了 —— 而那时还在 entrypoint 的**临时** initdb 服务器阶段，dump 灌进去会被
-# 连同临时服务器一起关掉（第一次跑就是这么把 16 张表全读成 0 张的）。改看 initdb 结束那一行，
-# 它只在临时服务器被关闭、正式服务器即将起来时出现一次。
+# 就绪判据不能用 "ready for connections" 计数：正式服务器一起动，X Plugin 与 mysqld 各打一行同样的
+# 字样，两次就凑满，而那时还在 entrypoint 的临时 initdb 服务器阶段，dump 灌进去会连同临时服务器
+# 一起被关掉。改看 initdb 结束那一行，它只在临时服务器关闭、正式服务器即将起来时出现一次。
 READY=0
 for _ in $(seq 60); do
   docker logs "$VFY_MYSQL" 2>&1 | grep -q 'init process done' && { READY=1; break; }
@@ -82,7 +80,7 @@ NTAB_MANIFEST=$(MYVALS | grep -c .)
 NTAB_RESTORED=$(VQ "SELECT COUNT(*) FROM information_schema.tables WHERE table_schema IN ('xsl_base','xsl_00','xsl_01') AND table_type='BASE TABLE'" | tail -1)
 check mysql-table-count "$NTAB_MANIFEST" "$NTAB_RESTORED"
 
-# 逐表行数：一次性容器里除了这份 dump 没有任何别的来源，所以必须**精确相等**。
+# 逐表行数：一次性容器里除了这份 dump 没有任何别的来源，所以必须精确相等。
 # 不等只有两种解释：dump 少写了行，或读回来的不是备份那一刻的那份数据——两者都是备份不可信。
 MISMATCH=""
 while read -r name n; do
@@ -123,12 +121,12 @@ if grep -q 'RESTORED' "$DEST/restore-clickhouse.out"; then
 else
   no clickhouse-restore "RESTORED" "$(tail -2 "$DEST/restore-clickhouse.out" | tr '\n' ' ')"
 fi
-# 影子表一落地就先停合并：否则后台合并会一边折叠行一边被我们数（第一次跑就撞上
-# click_stat_minute 读回 384 行 vs 清单 387 行——数据没错，是 SummingMergeTree 在合并）。
+# 影子表一落地就先停合并：否则后台合并一边折叠行一边被数，读回来的行数会比清单少
+# （数据没错，是 SummingMergeTree 在合并）。
 CHQ "SYSTEM STOP MERGES xsl.click_event_vfy" >/dev/null
 CHQ "SYSTEM STOP MERGES xsl.click_stat_minute_vfy" >/dev/null
 
-# 明细表（ReplacingMergeTree）用**行数区间**：BACKUP 执行期间 consumer 一直在追加，
+# 明细表（ReplacingMergeTree）用行数区间：BACKUP 执行期间 consumer 一直在追加，
 # 清单因此记了语句前/语句后两个计数，落回区间即「备份点的数据一行不少、也不多」。
 lo=$(mval ch_click_event_before); hi=$(mval ch_click_event_after)
 [[ "$lo" -le "$hi" ]] || { t=$lo; lo=$hi; hi=$t; }     # 期间若发生去重合并，区间两端会颠倒
@@ -141,7 +139,7 @@ fi
 check "ch-click_event-columns" "$(CHQ "SELECT count() FROM system.columns WHERE database='xsl' AND table='click_event'")" \
   "$(CHQ "SELECT count() FROM system.columns WHERE database='xsl' AND table='click_event_vfy'")"
 
-# 聚合表（SummingMergeTree）改比**指标**：同键行被折叠时 pv/bot_pv/… 相加，行数会变而指标恒定，
+# 聚合表（SummingMergeTree）改比指标：同键行被折叠时 pv/bot_pv/… 相加，行数会变而指标恒定，
 # 所以这张表的"读回来对不对"只能看 sum——恰好也是看板真正读的那六个量。
 AGG_CH='sum(pv), sum(bot_pv), sum(wx_pv), sum(douyin_pv), sum(browser_pv), uniq(uv_state)'
 NAMES="pv bot_pv wx_pv douyin_pv browser_pv uv"
@@ -172,7 +170,7 @@ docker exec -u root xsl-clickhouse-1 rm -rf "$CH_IN" >/dev/null 2>&1
 check ch-shadow-dropped "0" "$(CHQ "SELECT count() FROM system.tables WHERE database='xsl' AND name LIKE '%_vfy'")"
 check ch-staging-removed "0" "$(docker exec xsl-clickhouse-1 sh -c "ls -d '$CH_IN' 2>/dev/null | wc -l" | tr -d ' ')"
 
-# 「不碰现有数据」不能只是嘴上说：现有明细表此刻只可能比备份后更多，不可能变少
+# 「不碰现有数据」要有断言：现有明细表此刻只可能比备份后更多，不可能变少
 NOW_E=$(CHQ "SELECT count() FROM xsl.click_event")
 if [[ "$NOW_E" =~ ^[0-9]+$ ]] && [[ "$NOW_E" -ge "$(mval ch_click_event_after)" ]]; then
   ok live-untouched "现有 click_event=$NOW_E ≥ 备份后 $(mval ch_click_event_after)"

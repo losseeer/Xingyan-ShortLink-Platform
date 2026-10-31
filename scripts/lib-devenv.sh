@@ -1,9 +1,8 @@
 #!/usr/bin/env bash
-# 开发栈凭据装载（M1 收口后引入）：口令一律来自 deploy/compose/.env，仓库里不留明文。
+# 开发栈凭据装载：口令一律来自 deploy/compose/.env，仓库里不留明文。
 # 用法：脚本顶部 `source "$(dirname "$0")/lib-devenv.sh"`，之后可直接用
 #   $MYSQL_CLI（对 compose 里的 mysql 执行 SQL）与 $CH_CRED（curl -u 用的 xsl_app:口令）。
-# Redis 侧不需要新的 helper：redis-cli 会自动读容器 env 里的 REDISCLI_AUTH，所以既有的
-# `$COMPOSE exec -T redis redis-cli …` 与 `docker exec xsl-redis-1 redis-cli …` 直接就是带认证的写法（M5-04）。
+# redis 侧不需要 helper：redis-cli 自动读容器 env 里的 REDISCLI_AUTH，既有的调用就是带认证的写法。
 # .env 不入库；缺失或口令含特殊字符时直接终止并给出修复命令，避免带空口令打到别的库。
 set -uo pipefail
 
@@ -29,14 +28,12 @@ for pair in "XSL_MYSQL_PASSWORD=$XSL_MYSQL_PASSWORD" "XSL_REDIS_PASSWORD=$XSL_RE
 done
 : "${XSL_CH_USER:=xsl_app}"
 
-# 口令经 MYSQL_PWD 传入，不出现在进程参数里（-pxxx 会在 ps 与日志中可见）。
-# 这里与 Makefile 的 MYSQL_EXEC 形态**故意不同**：make 把整行交给 shell，可以用
-# `sh -c '… "$@"' _` 让容器自己读 MYSQL_ROOT_PASSWORD（这样连宿主机回显里都没有明文）；
-# 而 bash 脚本里 $MYSQL_EXEC 是无引号词分裂展开的，引号不会被重新解析，塞不进那种写法。
-# 脚本侧不泄露的前提是"没人 echo 这条命令、也没人开 set -x"——目前确实没有（已 grep 核对）。
-# 与 Makefile 的 MYSQL_EXEC 同一条字符集口径（为什么必须显式指定，见 Makefile 里那段注释）
+# 口令经 MYSQL_PWD 传入，不进进程参数（-pxxx 会在 ps 与日志里可见）；
+# 前提是用它的脚本不 echo 这条命令、也不开 set -x。
+# 形态与 Makefile 的 MYSQL_EXEC 故意不同：脚本里它是无引号词分裂展开，
+# 塞不进 make 那种 sh -c 让容器自己读 env 的写法；字符集口径两边一致。
 MYSQL_EXEC="$COMPOSE exec -T -e MYSQL_PWD=$XSL_MYSQL_PASSWORD mysql mysql --default-character-set=utf8mb4"
 MYSQL_CLI="$MYSQL_EXEC -uroot"
 CH_CRED="$XSL_CH_USER:$XSL_CH_PASSWORD"
 export MYSQL_PWD="$XSL_MYSQL_PASSWORD"
-export XSL_REDIS_PASSWORD    # 活体测试要拿它建 LettuceConnectionFactory（M5-04）
+export XSL_REDIS_PASSWORD    # 活体测试要拿它建 LettuceConnectionFactory

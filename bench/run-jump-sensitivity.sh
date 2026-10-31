@@ -1,7 +1,6 @@
 #!/usr/bin/env bash
-# 跳转并发敏感度曲线：同一份热码，按 (线程, 连接) 逐点压 20s，
-# 每点同时抓「负载进行中的 jump CPU」与「jvm_gc_pause 增量」——
-# 用来回答"SLO 没达标时瓶颈在服務端还是排队"这个追问。
+# 跳转并发敏感度曲线：同一份热码，按 (线程, 连接) 逐点各压一段，
+# 每点同时抓负载进行中的 jump CPU 与 jvm_gc_pause 增量，用来定位瓶颈在服务端还是排队。
 source "$(dirname "$0")/lib-bench.sh"
 
 DURATION=${SENS_DURATION:-20s}

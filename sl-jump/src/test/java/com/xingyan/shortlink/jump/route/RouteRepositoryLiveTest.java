@@ -29,7 +29,7 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.junit.jupiter.api.Assumptions.assumeTrue;
 
 /**
- * M1-07 验收（活体 compose Redis/MySQL）：冷码回源→写回缓存、空值标记防穿透、access_limit Lua 扣减。
+ * 路由与配额的活体验收（compose Redis/MySQL）：冷码回源后写回缓存、空值标记防穿透、access_limit Lua 扣减。
  * 基础设施不可达整体跳过。
  */
 class RouteRepositoryLiveTest {
@@ -107,13 +107,11 @@ class RouteRepositoryLiveTest {
     }
 
     /**
-     * 回源报错的降级形态（M5-02，评审 F11）。用一个指向死端口的 JdbcTemplate 制造"DB 不可达"，
-     * 而不是把整个 compose 的 MySQL 停下来——同一份断言要能在 {@code make verify} 里重跑，
-     * 停机演练那条归 drill-8-3.sh（它测的是时间，这里测的是语义）。
+     * 回源报错的降级形态：用指向死端口的 JdbcTemplate 制造 DB 不可达，而不是停下整个 compose 的 MySQL，
+     * 这样同一份断言能在 make verify 里重跑；停机演练归那边的脚本，它测时间，这里测语义。
      *
-     * <p>三条都要成立才算修好：不抛穿（这一击是 404 而不是 500）、<b>不写空值标记</b>
-     * （写了就等于把 1 秒的故障缓存成 5 分钟的 404，而那条链接是活的）、<b>不进 L1</b>
-     * （进了就是 30 秒的 404，且这一层的 TTL 只有日志知道）。
+     * <p>三条都要成立：不抛穿（这一击是 404 而不是 500）、不写空值标记（否则几秒的库抖动会被
+     * 缓存成 5 分钟的 404，而链接是活的）、不进 L1（否则又是 30 秒的 404）。
      */
     @Test
     void dbErrorDegradesToMissWithoutCachingAnything() {
@@ -167,7 +165,7 @@ class RouteRepositoryLiveTest {
         assertNotNull(ttl);
         assertTrue(ttl > 0 && ttl <= 300, "空值标记 TTL ≤5min，实际 " + ttl + "s");
 
-        // 标记存续期间二查：仍空且不报错（DB 已被跳过由 marker 保证）
+        // 标记存续期间二查：仍为空且不报错，marker 已保证不再打 DB
         assertTrue(repository.find(code).isEmpty());
     }
 
@@ -182,12 +180,12 @@ class RouteRepositoryLiveTest {
         assertTrue(counter.tryConsume(code, 2));
         assertFalse(counter.tryConsume(code, 2), "第 3 次必须超限");
         assertEquals("0", redis.opsForValue().get("sl:cnt:" + code));
-        // 键不在时脚本先回 -2（不猜种子），调用方读快照后二次进入 —— M2-12 的冷重建协议
+        // 键不在时脚本先返回负二（不猜种子），调用方读快照后二次进入，这就是冷重建协议
         assertEquals(1.0, registry.get("xsl_jump_access_counter_total").tag("result", "rebuild")
                 .counter().count(), "首击应触发一次冷重建");
     }
 
-    /** DESIGN 8.4 的方向盘：Redis 键丢了要按快照收口（宁可少放），不能回到满额（超放）。 */
+    /** Redis 计数键丢了要按快照收口（宁可少放），不能回到满额（超放）。 */
     @Test
     void accessLimitRebuildsFromSnapshotInsteadOfFullQuota() {
         String code = "m7rb" + System.nanoTime() % 100000;
@@ -202,7 +200,7 @@ class RouteRepositoryLiveTest {
         assertEquals("0", redis.opsForValue().get("sl:cnt:" + code));
     }
 
-    /** 缓冲是绝对次数口径，但绝不能把小配额链接一次打死：超过剩余额度 1/4 的部分要自动失效。 */
+    /** 缓冲是绝对次数口径，但不能让重建直接吃掉小配额链接的额度：超过剩余额度 1/4 的部分自动失效。 */
     @Test
     void rebuildBufferIsCappedAtQuarterOfRemainingSoSmallQuotasSurvive() {
         String code = "m7bc" + System.nanoTime() % 100000;
@@ -218,10 +216,9 @@ class RouteRepositoryLiveTest {
     }
 
     /**
-     * "键不存在"有两种：计数器丢了（要按快照收口）与从没被点过的新链接（没有历史要保护）。
-     * 区分信号是 {@code access_used_at}——对账只在 Redis 键存在时回写，它是 NULL 就说明这条
-     * 链接从没消耗过配额。混为一谈的后果是每条新链接首击就被扣掉一个缓冲：
-     * accept-m2-13 的 D1 段实测把 quota=50 的链接点 3 次后余数只剩 35，就是这么来的。
+     * "键不存在"有两种：计数器丢了（要按快照收口）和从没被点过的新链接（没有历史要保护）。
+     * 区分信号是 access_used_at：对账只在 Redis 键存在时回写，它为 NULL 说明这条链接从没消耗过配额。
+     * 两者混为一谈会让每条新链接首击就被扣掉一个缓冲。
      */
     @Test
     void neverReconciledLinkSeedsFullQuota() {
@@ -235,8 +232,8 @@ class RouteRepositoryLiveTest {
     }
 
     /**
-     * M3-02 失效广播落在本实例的这一半：收到就该丢掉 L1，而不是继续等 30s TTL。
-     * 空载荷不算一次失效——否则一条脏消息会把计数器抬高，让"广播到底有没有在跑"这个旁证失真。
+     * 失效广播落在本实例的这一半：收到就该丢掉 L1，而不是继续等 30 秒 TTL。
+     * 空载荷不算一次失效，否则一条脏消息会把计数抬高，让"广播有没有在跑"这个旁证失真。
      */
     @Test
     void evictLocalDropsCachedEntryAndIgnoresBlankPayload() {

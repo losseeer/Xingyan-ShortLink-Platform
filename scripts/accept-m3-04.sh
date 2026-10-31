@@ -1,18 +1,18 @@
 #!/usr/bin/env bash
-# M3-04 验收（假订单接口 + 端到端归因对账，DESIGN 6.4 / 附录 B）：
+# M3-04 验收（假订单接口 + 端到端归因对账）：
 #   A. 扮演购票方：抓 302 Location 上的 xy_click_id → 点击落 CH → 分钟关闭 → 回传 → 用抓到的 click_id 下单
 #   B. 订单幂等：同一 order_id 重发不重复计入（分母虚高会伪装成「转化率莫名偏低」）
 #   C. 订单校验：缺 order_id / 缺 click_id → 400 且不落半行
 #   D. 对账主组：两条判定式都过，且 recon 读到的三个基数与脚本手算的一模一样；不给窗口时自动推同一区间
-#   E. 负向样本：另一批活动注入 3 条引用**不存在** click_id 的订单 → 工具必须报 missing=3 且退出码变红，
+#   E. 负向样本：另一批活动注入 3 条引用不存在 click_id 的订单 → 工具必须报 missing=3 且退出码非零，
 #      而主组两条判定式不受影响（分成两组的意义就在这里）
-#   E2. 传输侧负样本：再一批活动只点击、不回传 → ① 必须报 100.00% 差异并变红（n/a 只留给"两侧都没数"）
+#   E2. 传输侧负样本：再一批活动只点击、不回传 → ① 必须报 100.00% 差异并判 FAIL（n/a 只留给"两侧都没数"）
 #   F. 阈值真的被读：--max-diff 0 / --min-join 101 会把主组判成 FAIL（否则「PASS」可能只是写死的）
 #   G. 观测项与复位：聚合表偏差只打印不判；XSL_PUSH_ENABLED 复位后定时恢复
 # 前置：make images && make up && make db-init（xsl_mock 三张表）；make tls（购票页 443）。
-# 口径：A–F 在「定时关闭」的窗口里跑并把回看拉到 10 个分钟（沿用 m3-03 的确定性做法）；
-#       短码/订单号/批次号一律记在**文件**里；断言先取值再 check，不写三层嵌套引号（macOS bash 3.2）。
-# 不要把这个脚本管道给 head/tail：SIGPIPE 会打断脚本，trap 之外的环境变量改动就留在脏值上（ITER-M3 §4 记过）。
+# 口径：A–F 在「定时关闭」的窗口里跑并把回看拉到 10 个分钟，这样每轮的 scanned 才是确定值；
+#       短码/订单号/批次号一律记在文件里；断言先取值再 check，不写三层嵌套引号（macOS bash 3.2）。
+# 不要把这个脚本管道给 head/tail：SIGPIPE 会打断脚本，trap 之外的环境变量改动就留在脏值上。
 set -uo pipefail
 source "$(dirname "$0")/lib-devenv.sh"   # 口令从 deploy/compose/.env 注入，脚本里不写明文
 
@@ -108,10 +108,9 @@ PYWAIT
   echo "$remain"
 }
 set_push() { # set_push <enabled> <lookback>：改环境变量重启 consumer（顺带证明 compose 真的透传）
-  # 这一手会让 consumer 停机十几秒，而**它没回来时后面每一条断言读到的都是 0**——
-  # 2026-10-20 那次契约回归就是在这里红了 36 条：compose 的 stdout 被丢掉、printenv 拿到空串，
-  # 脚本却继续往下跑，把一次环境故障写成了一堆产品回归。所以现在：不吞输出、轮询等到容器真回来，
-  # 等不到就当场停下（一条清楚的红色 FATAL，胜过三十五条假的红色）。
+  # 这一手会让 consumer 停机十几秒，而它没回来时后面每一条断言读到的都是 0。
+  # 所以不吞 compose 输出、轮询等到容器真回来，等不到就当场停下：
+  # 一条清楚的 FATAL 胜过一堆把环境故障写成产品回归的失败断言。
   XSL_PUSH_ENABLED=$1 XSL_PUSH_LOOKBACK=$2 $COMPOSE up -d --wait consumer > /tmp/m304-push-up.log 2>&1
   local got="" i
   for i in 1 2 3 4 5 6 7 8; do
@@ -129,7 +128,7 @@ set_push() { # set_push <enabled> <lookback>：改环境变量重启 consumer（
 
 cleanup() {
   set +u   # 收尾要跑完：中途一个未定义变量就 exit，等于前面所有断言的证据都留在校库里
-  XSL_PUSH_ENABLED=true XSL_PUSH_LOOKBACK=6 $COMPOSE up -d consumer >/dev/null 2>&1   # 6 = 接缝下限（M5-01）
+  XSL_PUSH_ENABLED=true XSL_PUSH_LOOKBACK=6 $COMPOSE up -d consumer >/dev/null 2>&1   # 6 = 跨轮接缝的下限
   if [[ -s "$CODE_FILE" ]]; then
     local codes in
     codes=$(cat "$CODE_FILE"); in=$(printf "'%s'," $codes); in="(${in%,})"
@@ -142,7 +141,7 @@ cleanup() {
     CHQ "ALTER TABLE xsl.click_event DELETE WHERE short_code IN $in" >/dev/null
   fi
   # mock 侧按 campaign 后缀扫（主组与负向组一起），不能只删「本轮记下的那几个」：
-  # 前几轮失败或中断留下的行会一直挂在台账里，下一次看 mock 的人分不清哪是证据、哪是垃圾。
+  # 中断或失败留下的行会一直挂在台账里，让下一次看 mock 的人分不清哪条是本轮证据。
   local seen ids bin left
   seen=$(MY "SELECT DISTINCT batch_id FROM xsl_mock.attribution_stat WHERE campaign_id LIKE '%m304-%';")
   ids="$seen"
@@ -167,12 +166,12 @@ echo "== M3-04 假订单 + 端到端归因对账（run=$RUN 主组=$CP 负向组
 echo "-- P0 前置：mock 活着、三张表在、订单路由真的装配了"
 HEALTH=$(curl -s -m 5 "$MOCK/actuator/health")
 truthy "P0-mock-up" "$( [[ "$HEALTH" == *'"status":"UP"'* ]] && echo 1 || echo 0 )" "mock 宣发平台健康"
-# 同样按表名要，不数"库里一共几张"：将来 mock 侧再加表不该把这一轮拦在 P0 上（m3-03 这轮就是这么红的，见 ITER-M3 §4）
+# 按表名要这三张，不数"库里一共几张"：mock 侧将来再加表不该把这一轮拦在 P0 上
 T_TABLES=$(MY "SELECT count(*) FROM information_schema.tables WHERE table_schema='xsl_mock' AND table_name IN ('attribution_batch','attribution_stat','mock_order');" | head -1)
 if [[ "${T_TABLES:-0}" != "3" ]]; then echo "FATAL xsl_mock 缺对账要用的表（三张当前 $T_TABLES 张）：先 make db-init"; exit 1; fi
 check "P0-mock-schema" 3 "$T_TABLES"
 # 路由存在性单独钉一发：这具 body 缺 click_id，正确行为是 400。
-# 读到 404 说明容器里跑的还是旧镜像（没有这个 controller），而 404 会被后面误读成「校验生效」——本轮就先撞上过。
+# 读到 404 说明容器里跑的还是旧镜像（没有这个 controller），而 404 会被后面误读成「校验生效」。
 PROBE=$(post_order '{"order_id":"p-m304-probe"}')
 check "P0-order-route-live" "400" "$PROBE"
 if [[ "$PROBE" == "404" ]]; then echo "FATAL /mock/orders 不存在：make images && make up 后重跑"; exit 1; fi
@@ -190,8 +189,8 @@ while [[ $i -le $N_CLICKS ]]; do
   i=$((i+1))
 done
 check "A-302-count" "$N_CLICKS" "$(grep -c "^302 " "$LOC_FILE")"
-# click_id 的形态是 c<snowflake>（M1-07/M1-08 的契约，DESIGN 6.2），所以取的是"到 & 或行尾为止"整段：
-# 按纯数字取会匹配到空串（\([0-9]*\) 允许零个数字），于是抓出来的是 20 行空值——第一轮就是这样。
+# click_id 的形态是 c<snowflake>，所以取的是"到 & 或行尾为止"整段：
+# 按纯数字取会匹配到空串（\([0-9]*\) 允许零个数字），于是抓出来的是 20 行空值。
 sed -n 's/.*xy_click_id=\([^&]*\).*/\1/p' "$LOC_FILE" | sort -u > "$CID_FILE"
 check "A-clickid-unique-count" "$N_CLICKS" "$(grep -c "" "$CID_FILE")"
 FIRST_LOC=$(grep -m1 "^302 " "$LOC_FILE" | sed 's/^302 //')
@@ -211,7 +210,7 @@ while [[ $tries -lt 30 ]]; do
 done
 truthy "A-clicks-landed-in-ch" "$landed" "$N_CLICKS 击在 $((tries*2))s 内落进 ClickHouse（查到 ${CH_PV:-0} 行）"
 check "A-clicks-in-ch" "$N_CLICKS" "${CH_PV:-0}"
-# URL 上抓到的 click_id 与明细里的必须是同一批值：对账键不是两边各造一个，而是同一个（附录 B 的前提）
+# URL 上抓到的 click_id 与明细里的必须是同一批值：对账键不是两边各造一个，而是同一个
 CH_IDS=$(CHQ "SELECT click_id FROM xsl.click_event FINAL WHERE short_code='$CODE' AND click_id != ''" | sort -u)
 URL_IDS=$(cat "$CID_FILE")
 check_same "A-clickid-same-value-on-both-sides" "$URL_IDS" "$CH_IDS" "$N_CLICKS 个值两侧逐个相同"
@@ -345,7 +344,7 @@ check "E-keep-bad-exit-zero" 0 "$RECON_RC"
 check "E-keep-bad-still-reports" "$N_BAD" "$(rf "$RECON_OUT" missing)"
 
 echo "-- E2 传输侧负样本：明细有点击、平台一颗都没收到 → ① 必须报差异，不能报 n/a"
-# 这一条补的是 ① 的**报警路径**：E 段只证了 ② 会红。回传整批丢光时差异应当是 100.00%，
+# 这一条补的是 ① 的报警路径：E 段只证了 ② 会 FAIL。回传整批丢光时差异应当是 100.00%，
 # 而 n/a 只该出现在"两侧都没数"——把这两个形态分开，工具才不会在真丢数时给出一个看起来无害的值。
 m=1; OK2=0
 CODE2=$(create_link "$TC" nocarry)
@@ -375,7 +374,7 @@ check "E2-platform-pv-zero" 0 "$(rf "$RECON_OUT" platform_pv)"
 check "E2-join-na" "n/a" "$(rf "$RECON_OUT" join)"
 check "E2-orders-na" 0 "$(rf "$RECON_OUT" orders)"
 
-# 分组没白分：主组的两条判定式不受注入影响
+# 分组生效：主组的两条判定式不受注入影响
 run_recon "$CP" "$FROM" "$TO"
 check "E-main-still-clean" 0 "$RECON_RC"
 check "E-main-orders-untouched" "$N_ORDERS" "$(rf "$RECON_OUT" orders)"
@@ -404,7 +403,7 @@ AGG_DIFF=$(rf "$RECON_OUT" agg_drift_pct)
 truthy "G-agg-drift-printed" "$( [[ "$AGG_DIFF" =~ ^[0-9]+\.[0-9]+$ ]] && echo 1 || echo 0 )" "click_stat_minute Σpv=$AGG_PV、与明细差 ${AGG_DIFF}%（只打印：async_insert 未合并 part 的已知偏差，6.4）"
 BACK=$(set_push true 3)
 check "G-switch-restored" "true" "$BACK"
-# 计数器随进程重启归零，所以"刚复位就读到 0"是对的而不是坏了：等第一轮定时真的跑过再读（沿用 m3-03 G 的等法）
+# 计数器随进程重启归零，所以"刚复位就读到 0"是对的而不是坏了：等第一轮定时真的跑过再读
 waited=0; RAN=0
 while [[ $waited -lt 90 ]]; do
   CNT=$(metric "$CONSUMER" xsl_push_seconds_count)

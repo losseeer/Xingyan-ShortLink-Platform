@@ -15,10 +15,10 @@ import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.when;
 
 /**
- * 响应形态的落点（M2-33）：中间页必须 {@code Cache-Control: no-store}。
+ * 响应形态的落点：中间页一律 Cache-Control: no-store。
  *
- * <p>页里带着本次点击的 {@code xy_click_id}，被缓存（浏览器强缓存或 CDN）就会把 A 的 click_id
- * 发给 B——归因数据静默作废。DESIGN 6.2 初稿那句"中间页本身可缓存 CDN"已按这条改掉。
+ * <p>页里带着本次点击的 xy_click_id，被浏览器强缓存或 CDN 缓存就会把 A 的 click_id 发给 B，
+ * 归因数据静默作废。
  */
 class JumpControllerTest {
 

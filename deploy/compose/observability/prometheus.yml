@@ -1,8 +1,8 @@
 global:
   scrape_interval: 15s
 
-# M1-10 起应用全部容器化，抓取走 compose 网络内的容器名（不再用 host.docker.internal）。
-# jump 两个实例分别打 instance 标签，与 XSL_INSTANCE 注入的 micrometer 标签互相印证。
+# 抓取走 compose 网络内的容器名；jump 两个实例分别打 instance 标签，
+# 与 XSL_INSTANCE 注入的 micrometer 标签互相印证。
 scrape_configs:
   - job_name: xsl-metrics
     metrics_path: /actuator/prometheus

@@ -22,12 +22,9 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.junit.jupiter.api.Assumptions.assumeTrue;
 
 /**
- * UA 特征表的写侧与校验（M4-05，DESIGN 6.2）。活体：连本机 xsl_base（缺口令或库不可达则跳过）。
- *
- * <p>这一格迁移把"配错就起不来"换成了"配错就存不进"，所以<b>校验器就是全部护栏</b>：
- * jump 侧对认不出的 key 只会"计数 + 跳过"，一条 {@code feature_key=instgrma} 落库之后的表现是
- * "这一类流量全变成 unknown"，接口上全是绿的。那种失败必须拦在写入之前，
- * 而且报错要指到点上（"不在词汇表里"后面必须跟着可用值，否则运维只能来问人）。
+ * UA 特征表的写侧与校验：连本机 compose MySQL @3307 的 xsl_base，缺口令或库不可达则跳过。
+ * 校验器是全部护栏：jump 侧对认不出的 feature_key 只计数并跳过，错值落库后接口全是绿的，
+ * 表现只是那一类流量全变成 unknown，所以必须拦在写入之前，且报错要带上可用值。
  */
 class UaFeatureLiveTest {
 

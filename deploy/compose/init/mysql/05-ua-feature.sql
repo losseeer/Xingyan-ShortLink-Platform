@@ -1,16 +1,15 @@
--- M4-05：UA 特征表（DESIGN 6.2「特征表自维护、可配置」+ 那一格 2026-10-20 补的热更新口径）。
--- 字典库 xsl_base，与 tenant/domain_pool/risk_rule 同库、不分片。
+-- UA 特征表：特征表自维护、可配置。字典库 xsl_base，与 tenant/domain_pool/risk_rule 同库、不分片。
 --
--- 这一格解决的是"月度更新已知容器特征表"这句话在单机上的真实代价：迁进表之前，
--- 加一个 token 要改 sl-jump 的 application.yml 再重打镜像、重启两台 jump——"改配置不改代码"
--- 做到一半就停在了"但配置跟着版本走"。表化之后运维改一次行的成本与改一条评分规则相同。
+-- 表化之后，加一个 token 是运维改一行数据，成本与改一条评分规则相同；
+-- 否则要改 sl-jump 的 application.yml、重打镜像、重启两台 jump——"改配置不改代码"卡在配置跟着版本走。
+-- yml 里那份仍在，是启动初值与读不到库时的回退值；两边同源，改一处要同步另一处。
 --
--- 没有 enabled 列：一条特征关掉之后那个类别就不存在了（判成 unknown），那与"删掉这一行"
--- 是同一件事，留两副面孔只会让人以为能"临时停用而保住类别"。想停用就从 PUT 的整批里去掉它，
--- 校验器会挡住"把一个 dim 清空"（空表＝所有流量都判 unknown，与 yml 那条启动校验同口径）。
+-- 没有 enabled 列：一条特征关掉之后那个类别就不存在（判成 unknown），与"删掉这一行"是同一件事，
+-- 留两副面孔只会让人以为能"临时停用而保住类别"。停用就从整批 PUT 里去掉它，
+-- 校验器会挡住把一个 dim 清空（空表＝所有流量都判 unknown，与 yml 那条启动校验同口径）。
 --
--- seq 是求值顺序（同 dim 内升序，首个子串命中即定类）。平手必须排死，同 9.5 选域那条：
--- 没有它，同一批 UA 在"micromessenger"与"wechat"两条之间命中哪条取决于数据库返回顺序。
+-- seq 是求值顺序（同 dim 内升序，首个子串命中即定类）。平手必须排死，否则同一批 UA 命中
+-- "micromessenger" 还是 "wechat" 取决于数据库返回顺序。
 
 CREATE TABLE IF NOT EXISTS xsl_base.ua_feature
 (
@@ -26,7 +25,6 @@ CREATE TABLE IF NOT EXISTS xsl_base.ua_feature
 ) ENGINE = InnoDB DEFAULT CHARSET = utf8mb4 COLLATE = utf8mb4_bin;
 
 -- 幂等：只插缺失项，不覆盖运行期改动（同 04-risk-rule.sql 那条理由）。
--- 初值就是 M2-32 那份 yml，逐条照搬——yml 仍在（启动初值 + 兜底），这里是"运行期可改的那一份"。
 INSERT INTO xsl_base.ua_feature (dim, seq, feature_key, tokens)
 VALUES
     ('container', 10, 'wechat',  'micromessenger'),

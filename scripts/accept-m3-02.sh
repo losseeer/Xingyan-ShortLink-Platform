@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
-# M3-02 验收（outbox 同步器 + version 强校验通道 + 缓存失效广播，DESIGN 8.4/7.2）：
+# M3-02 验收（outbox 同步器 + version 强校验通道 + 缓存失效广播）：
 #   A. 亚秒收敛：封禁一条链接后，两个 jump 实例都在 2s 内改口，且各自的 evict 计数都涨
-#      （只有 30s 本地缓存 TTL 的旧实现下这条必红，所以它自带对照）
+#      （没有广播、只能等 30s 本地缓存 TTL 时这条不成立，所以它自带对照）
 #   B. 定时任务在部署形态下真的跑：把路由行弄没，不手动干预，等它自己补回来
 #   C. 开关不是假的：XSL_OUTBOX_SYNC=false 时定时不跑，但手动 replay 仍能修（enabled 只管定时那一半）
 #   —— 以下都在"定时关闭"的窗口里做，于是每一节的 scanned 都是确定值 ——
@@ -9,10 +9,10 @@
 #   E. 落后补偿：快照被留在旧 version → 一轮补偿回到权威值
 #   F. 不倒退：version 更低的事件重放，路由表与缓存都不认它，且该事件被置为已投递（不再重试）
 #   G. 失败终态：payload 没有 route_json 的坏事件重试到上限后置 2，并进积压指标
-#   H. 一轮扫描的代价：outbox 按 tenant_id 分片而扫描没有分片键（广播两库），灌 2000 行实测
+#   H. 一轮扫描的代价：outbox 按 tenant_id 分片而扫描没有分片键（广播两库），灌 2000 行
 #   I. 复位开关并确认恢复
-# 前置：make images && make up（admin/gateway/jump 都得是含 M3-02 的镜像；admin 的
-#       /actuator/prometheus 在补上 micrometer-registry-prometheus 之前一直是 404，见 ITER-M3 §4）。
+# 前置：make images && make up（admin/gateway/jump 都得是当前构建的镜像，admin 的
+#       /actuator/prometheus 要能出数）。
 # 口径：A/D/I 走 jump 直连端口（8020/8022）而不是 nginx——要按实例分别计时，轮询会把归属搞混；
 #       另外经 nginx 的一次入口可达性放在 D 里断言，证明对外路径同样被补偿修复。
 set -uo pipefail
@@ -51,7 +51,7 @@ create_link() { # create_link <rate_limit> → short_code（限流阈值给高�
   body=$(printf '{"origin_url":"https://mock.ticketsales.test/%s","channel_id":"c-m302","campaign_id":"p-m302","promoter_id":"pr-1","redirect_type":1,"rate_limit_per_minute":%s}' "$TAG" "$1")
   resp=$(curl -s -X POST "$ADMIN/api/v1/links" -H 'Content-Type: application/json' \
     -H "X-Tenant-Id: $TENANT" -H "Idempotency-Key: m302-$RUN-$RANDOM" -d "$body")
-  # 取值一律用 sed，不嵌 python（M3-01 的引号教训：双引号里的单引号字符类会把串提前闭合）
+  # 取值一律用 sed，不嵌 python：双引号里的单引号字符类会把字符串提前闭合
   code=$(printf '%s' "$resp" | sed -n 's/.*"short_code":"\([A-Za-z0-9]*\)".*/\1/p')
   if [[ -z "$code" ]]; then echo "FATAL 创建失败: $resp" >&2; exit 1; fi
   printf '%s\n' "$code" >> "$CODE_FILE"          # 见 cleanup() 的注释：这里在子 shell 里，只有文件能带出去

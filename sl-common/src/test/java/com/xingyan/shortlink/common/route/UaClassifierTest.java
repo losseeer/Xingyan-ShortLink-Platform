@@ -8,8 +8,8 @@ import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 
 /**
- * UA 分类器语义（M2-32）：顺序优先、多 token、大小写、兜底 unknown，以及<b>表写错时必须炸</b>。
- * 真实 UA 样本集不在这里（那份要跟着 shipped 特征表走，见 sl-jump 的 UaFeatureTableTest）。
+ * UA 分类器语义：顺序优先、多 token、大小写、兜底 unknown，以及表写错时必须炸。
+ * 真实 UA 样本集跟着 shipped 特征表走（见 sl-jump 的 UaFeatureTableTest）。
  */
 class UaClassifierTest {
 
@@ -33,7 +33,7 @@ class UaClassifierTest {
 
     @Test
     void declarationOrderWinsNotTokenLength() {
-        // 两个容器都能命中时，先声明的那个赢（DESIGN 6.2：首个子串命中即定类）
+        // 两个容器都能命中时，先声明的那个赢（首个子串命中即定类）
         var ua = "Android 13 MicroMessenger/8.0 QQ/9.0.9.4460";
         var classifier = new UaClassifier(
                 List.of(feature("wechat", "micromessenger"), feature("qq", "qq/")),
@@ -55,7 +55,7 @@ class UaClassifierTest {
 
     @Test
     void unmatchedAndEmptyUaAreUnknownNotError() {
-        // 未识别不是异常：DESIGN 6.2 的兜底就是"新容器最多不走高级规则"
+        // 未识别不是异常：兜底就是"新容器最多不走高级规则"
         assertEquals(UaContainer.UNKNOWN, table().container("curl/8.4.0"));
         assertEquals(UaContainer.UNKNOWN, table().container(""));
         assertEquals(UaContainer.UNKNOWN, table().container(null));
@@ -72,8 +72,7 @@ class UaClassifierTest {
 
     @Test
     void badTableFailsFastInsteadOfSilentlyNeverMatching() {
-        // 这五个断言是 M2-32 最重要的一条：静默不命中的特征表，要等到"微信流量为 0"才被发现，
-        // 而那时已经分不清是配置、UA 还是路由规则的问题
+        // 空表/未知 key/重复 key/无 token 都让分类器当场抛错，而不是静默永不命中
         assertThrows(IllegalArgumentException.class,
                 () -> new UaClassifier(List.of(), List.of(feature("ios", "iphone"))), "空表＝所有流量都判 unknown");
         assertThrows(IllegalArgumentException.class,
@@ -92,8 +91,7 @@ class UaClassifierTest {
 
     @Test
     void enumKeysAreTheSharedVocabulary() {
-        // route 条件值、click_event 取值、特征表 key 三处共用这套串（DESIGN 4.2）：
-        // 微信的 key 是业务名 wechat，UA 串 micromessenger 只待在 tokens 里
+        // route 条件值、click_event 取值、特征表 key 共用这套串：wechat 是业务名，micromessenger 只在 tokens 里
         assertEquals("wechat", UaContainer.WECHAT.key());
         assertEquals("unknown", UaContainer.UNKNOWN.key());
         assertEquals(java.util.Optional.of(UaContainer.WECHAT), UaContainer.fromKey(" WeChat "));

@@ -7,11 +7,11 @@ import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 /**
- * 中间页渲染的转义面（M2-33）。
+ * 中间页渲染的转义面。
  *
- * <p>为什么值得单独测：{@code scheme_url} 走的是管理面的形状校验（{@code scheme://} + 长度），
- * 里面<b>允许</b>出现引号和尖括号——它一路原样进 {@code <script>}。落地地址虽然被归因拼接
- * URL-encode 过，但"scheme 没有再过一道编码"这件事只有在这里挡得住。
+ * <p>值得单独测：scheme_url 走的是管理面的形状校验（scheme:// 前缀加长度），里面允许出现引号和尖括号，
+ * 之后一路原样进 script 标签。落地地址虽经归因拼接做过 URL-encode，scheme 却没有再过一道编码，
+ * 只能在这里挡得住。
  */
 class IntermediatePageTest {
 
@@ -24,7 +24,7 @@ class IntermediatePageTest {
         assertTrue(html.contains("window.location.href='xyapp://open/order?id=9'"), html);
         assertTrue(html.contains("setTimeout(function(){if(!left){window.location.replace("), html);
         assertTrue(html.contains("2500"), html);
-        // href 里的 & 必须按 HTML 语境转义，否则属性会被截断（&& 在 XHTML 里还是合法，这里按标准走）
+        // href 里的 & 要按 HTML 语境转义，否则属性会被截断
         assertTrue(html.contains("<a href=\"https://mock.ticketsales.test/dl?channel_id=ch-wx&amp;xy_click_id=c1\">"), html);
     }
 

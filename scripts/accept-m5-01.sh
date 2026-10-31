@@ -1,23 +1,21 @@
 #!/usr/bin/env bash
-# M5-01 验收（归因回传的**跨分钟接缝**，DESIGN 6.3-3；外部评审 F1）。
+# M5-01 验收（归因回传的跨分钟接缝）。
 #
-# 这条脚本存在的理由是：accept-m3-03 全程用 POST /internal/attribution/push **手动**触发，
-# 一次都没让"定时"自己跑过两轮以上。于是"相邻两轮的首尾相接"这件事从没被断言过——
-# 而定时轮次的窗口是 [截断now - lookback, 截断now)，间隔是 interval；
-# lookback(3) < interval(5min) 时**每轮之间有 2 个分钟桶永远不会进任何窗口**。
+# 定时轮次的窗口是 [截断now - lookback, 截断now)，间隔是 interval；
+# lookback(3) < interval(5min) 时每轮之间有 2 个分钟桶永远不会进任何窗口。
 # 看板对不上账的症状就是这个：不是数错，是有些分钟平台根本没收到过。
 #
-# 所以本脚本刻意把 consumer 配成"违反 lookback ≥ 间隔分钟 + 1"的形状（间隔 2min、回看 1），
-# 让缺陷在最小时间尺度上放大：修复前必然缺桶，修复后由代码侧的下限自动抬到 3。
+# 本脚本刻意把 consumer 配成"违反 lookback ≥ 间隔分钟 + 1"的形状（间隔 2min、回看 1），
+# 让接缝问题在最小时间尺度上暴露；代码侧的下限会把回看自动抬到 3。
 #
 # 断言分两层，缺一不可：
 #   D 接缝无缝：ClickHouse 里"有点击的分钟"集合 ⊆ 平台账本里"收到的分钟"集合。
-#     基准取 CH 而不是脚本自己的记账，是因为两边读的都是**点击侧墙上时钟**（DESIGN 4.2），
+#     基准取 CH 而不是脚本自己的记账，是因为两边读的都是点击侧墙上时钟，
 #     脚本再记一份只会多一个可能说谎的时钟。
-#   F 重叠不重复计：窗口重叠后同一分钟会被推多次，桶必须**覆盖**而不是累加——
+#   F 重叠不重复计：窗口重叠后同一分钟会被推多次，桶必须覆盖而不是累加——
 #     只证 D 不证 F 的话，"把所有分钟都推 N 遍"也能过。
 # 前置：make images && make up && make db-init。跑完会把 push 的三个环境变量复位到 compose 默认。
-# 时长：流量 6 分钟 + 末尾等 ≥2 轮，实测 ~11 分钟；这是接缝测试的固有成本（跨轮只能靠真跨轮）。
+# 时长：流量 6 分钟 + 末尾等 ≥2 轮；这是接缝测试的固有成本（跨轮只能靠真跨轮）。
 set -uo pipefail
 source "$(dirname "$0")/lib-devenv.sh"
 
@@ -34,7 +32,7 @@ CODE_FILE="/tmp/m501-code.$RUN.txt"
 PY="/tmp/m501-verify.$RUN.py"
 
 INTERVAL_MS=120000          # 2 分钟一轮
-CFG_LOOKBACK=1              # 只回看 1 个分钟：修复前 = 每两轮丢一轮
+CFG_LOOKBACK=1              # 只回看 1 个分钟：不抬下限的话每两轮丢一轮
 TRAFFIC_MINUTES=6           # 每分钟一击，铺出 6 个"该被收到"的分钟
 ROUNDS_MIN=3                # 至少跑满 3 轮定时（否则"跨轮"这句不成立）
 
@@ -45,7 +43,7 @@ note() { echo "     · $*"; }
 
 MY() { $MYSQL_CLI -N -B -e "$1"; }
 CHQ() { curl -s -u "$CH_CRED" 'http://127.0.0.1:8123/' --data-binary "$1" | tr -d '\r'; }
-metric() { # 与 m3-03 同一份写法：无标签指标的名字后面是结尾/空格/{，少"结尾"这支会永远读成 0
+metric() { # 无标签指标的名字后面是结尾/空格/{，少了"结尾"这支会永远读成 0
   local v
   v=$(curl -s -m 5 "$CONSUMER/actuator/prometheus" \
       | awk -v n="$2" -v l="${3:-}" '$1 ~ ("^" n "($|[[:space:]]|\\{)") && (l == "" || index($1,l)>0) {print $2; exit}')
@@ -150,7 +148,7 @@ CS=$(curl -s -m 5 "$CONSUMER/actuator/health"); MS=$(curl -s -m 5 "$MOCK/actuato
 truthy "P0-consumer-up" "$( [[ "$CS" == *'"status":"UP"'* ]] && echo 1 || echo 0 )" "consumer 健康"
 truthy "P0-mock-up" "$( [[ "$MS" == *'"status":"UP"'* ]] && echo 1 || echo 0 )" "mock 宣发平台健康"
 
-# ---------------- A 配置真的透传（interval 从没被断过） ----------------
+# ---------------- A 配置真的透传 ----------------
 echo "-- A 透传：容器里真正生效的 interval / lookback"
 EFFECTIVE=$(set_push_env true "$INTERVAL_MS" "$CFG_LOOKBACK")
 check "A-interval-pass-through" "$INTERVAL_MS/$CFG_LOOKBACK" "$EFFECTIVE"
@@ -190,9 +188,8 @@ ROUNDS=$(printf '%s' "$ROUNDS" | awk '{printf "%d", $1}')
 truthy "C-ran-across-rounds" "$( [[ ${ROUNDS:-0} -ge $ROUNDS_MIN ]] && echo 1 || echo 0 )" "本轮配置下跑过 $ROUNDS 次定时（≥$ROUNDS_MIN 才算跨轮）"
 
 # ---------------- D 接缝：有点击的分钟必须都被收到 ----------------
-# 先等"最后一个分钟被关闭之后至少一轮"真的跑完，否则会把「还没来得及推」当成「接缝有洞」——
-# 这个错在 M4-08 的 H 段已经记过一次（反向的错：等过头，数据掉出回看范围）。
-# 判据用 xsl_push_seconds_count 相对 C 段读到的小于等于即"新轮还没开始跑"，等它 +1 最多再 +120s。
+# 先等"最后一个分钟被关闭之后至少一轮"真的跑完，否则会把「还没来得及推」当成「接缝有洞」。
+# 判据用 xsl_push_seconds_count：与 C 段读到的值相等说明新轮还没开始，等它 +1，最多再 +120s。
 LAST_ROUND_TS=$(curl -s -m 5 "$CONSUMER/actuator/prometheus" | awk '/^xsl_push_seconds_count/ {print $2}')
 sleep "$(( INTERVAL_MS / 1000 ))"                     # 一整个轮距：这一轮必然已经开始
 for _ in $(seq 1 12); do
@@ -217,10 +214,9 @@ FIRST_MIN=$(head -1 "/tmp/m501-ch.$RUN.txt" | cut -f1)
 LAST_MIN=$(tail -1 "/tmp/m501-ch.$RUN.txt" | cut -f1)
 OV=$(python3 "$PY" overlap "/tmp/m501-ch.$RUN.txt" "/tmp/m501-mock.$RUN.txt")
 truthy "F-overlap-not-double-counted" "$( [[ "${OV%%|*}" == yes ]] && echo 1 || echo 0 )" "${OV#*|}"
-# 台账按**窗口范围**取，不按 attribution_stat.batch_id 反查：桶被后一轮覆盖之后 stat 里留的是最后那一批的 id，
-# 前一批已经从桶上消失——反查会得到"批次数 == 桶数"这个假相等（本脚本第一版就错在这里，红得没有道理）。
-# 下界取 FIRST-3（= 回看长度）而不是随便往前五分钟：再早的批次不可能覆盖本次流量，
-# 而上一轮 p-m501-* 的台账在它自己的 cleanup 里已经删掉了。
+# 台账按窗口范围取，不按 attribution_stat.batch_id 反查：桶被后一轮覆盖之后 stat 里留的是最后那一批的 id，
+# 前一批已经从桶上消失，反查会得到"批次数 == 桶数"这种不成立的相等。
+# 下界取 FIRST-3（= 回看长度）：再早的批次不可能覆盖本次流量，上一轮 p-m501-* 的台账也已在各自 cleanup 里删掉。
 RANGE="tenant_id=$TENANT AND item_count > 0 AND window_from >= '$FIRST_MIN' - INTERVAL 3 MINUTE AND window_from <= '$LAST_MIN'"
 BATCH_N=$(MY "SELECT count(*) FROM xsl_mock.attribution_batch WHERE $RANGE;" | head -1)
 PUSHED=$(MY "SELECT COALESCE(sum(item_count),0) FROM xsl_mock.attribution_batch WHERE $RANGE;" | head -1)

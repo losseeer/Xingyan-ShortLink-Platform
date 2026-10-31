@@ -26,11 +26,10 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.junit.jupiter.api.Assumptions.assumeTrue;
 
 /**
- * M3-03 接收端判定的活体验收（compose MySQL @3307 的独立库 `xsl_mock`）：
- * 幂等吸收、校验和拒收、按桶覆盖——这三条是 DESIGN 7.3 承诺给宣发平台的语义，不能只靠读代码相信。
+ * 接收端判定的活体验收（compose MySQL @3307 的独立库 xsl_mock）：
+ * 幂等吸收、校验和拒收、按桶覆盖——三条要能测到，不能只靠读代码相信。
  *
- * <p>基础设施不齐时整体跳过（口令缺失也跳过而不是回落成别的口令）；表不存在时提示先 {@code make db-init}，
- * 免得看到一片 skip 却不知道为什么。
+ * 基础设施不齐时整体跳过（口令缺失也跳过，不回落成别的口令）；表不存在时提示先 make db-init。
  */
 class AttributionIngestLiveTest {
 

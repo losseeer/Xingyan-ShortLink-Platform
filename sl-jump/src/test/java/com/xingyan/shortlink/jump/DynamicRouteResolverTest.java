@@ -35,10 +35,9 @@ import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.when;
 
 /**
- * 一级决策（M2-33）：priority 升序首条命中、四类 target、未识别落 default、
- * 以及"未知事实恒不匹配"这条能力边界。
+ * 一级决策：priority 升序首条命中、四类 target、未识别落 default，以及"未知事实恒不匹配"这条能力边界。
  *
- * <p>time_window 用固定 Clock（2026-09-25）判，不依赖跑测试那天是几号；
+ * <p>time_window 用固定 Clock（2026-09-25）判：命中与否只由快照里的区间决定，与跑测试那天的日期无关。
  * 事件投递一律走 mock KafkaTemplate，本文件只断言决策与页面内容。
  */
 class DynamicRouteResolverTest {
@@ -101,7 +100,7 @@ class DynamicRouteResolverTest {
         return new RouteRule(priority, type, op, value, targetType, url, scheme, fallback);
     }
 
-    /** 快照里没有规则 = 与 M1 同形：302 到 origin_url，归因参数照旧拼。 */
+    /** 快照里没有规则就是直跳形态：302 到 origin_url，归因参数照旧拼。 */
     @Test
     void noRulesBehavesLikeDirect302() {
         route("plain001", rc());
@@ -133,7 +132,7 @@ class DynamicRouteResolverTest {
         assertTrue(html.contains("'xyapp://open/order?id=9'"), html);
         assertTrue(html.contains("window.location.href="), html);
         assertTrue(html.contains("setTimeout(function(){if(!left){window.location.replace("), html);
-        // 兜底 H5 带归因，scheme 不带（DESIGN 6.2：App deeplink 归因是另一条链路）
+        // 兜底 H5 带归因，scheme 不带：App deeplink 的归因是另一条链路
         assertTrue(html.contains("dl?channel_id=ch-wx"), html);
         assertTrue(!html.contains("xyapp://open/order?id=9?") && !html.contains("xyapp://open/order?id=9&"),
                 "scheme 不该被拼上归因参数");
@@ -160,9 +159,9 @@ class DynamicRouteResolverTest {
     }
 
     /**
-     * 首条生效由 <b>priority</b> 决定，不由数组顺序决定。管理面产出的快照是升序的，但数据面读到的
-     * 不一定（M3 的 outbox 补偿、手工修数据、校验器上线前的旧行都可能乱序），而乱序不报错——
-     * 只会让一条规则永远轮不到。这里故意按 20→5 的顺序写快照。
+     * 首条生效由 priority 决定，不由数组顺序决定。管理面产出的快照是升序的，
+     * 但数据面读到的不一定：outbox 补偿、手工修数据都可能让快照乱序，而乱序不报错，
+     * 只会让一条规则永远轮不到。这里故意按 20 到 5 的顺序写快照。
      */
     @Test
     void firstMatchingPriorityWinsNotArrayOrder() {
@@ -244,8 +243,8 @@ class DynamicRouteResolverTest {
     }
 
     /**
-     * 命中了但目标残缺（旧快照、或有人绕过管理面写库）：跳过这条继续往下找，
-     * 而不是回一个"跳去 null"的白屏响应。
+     * 命中了但目标残缺（快照不完整或有人绕过管理面写库）：跳过这条继续往下找，
+     * 而不是回一个跳向空地址的白屏响应。
      */
     @Test
     void matchedButUnusableTargetSkipsToNextRule() {

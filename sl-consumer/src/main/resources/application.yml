@@ -10,19 +10,19 @@ spring:
       group-id: sl-consumer
       auto-offset-reset: earliest
       enable-auto-commit: false
-      # M2-21：一批 500 行意味着每 500 行一次同步 POST + 一个 CH part，part 风暴才是 CH CPU 的大头。
-      # 抬到 5000 并在 CH 侧开 async_insert（见 ClickHouseWriter），换的是 part 数量与请求次数，
-      # 不换"写成功才提交 offset"的语义。
+      # 一批的行数等于一次同步 POST 加一个 ClickHouse part，part 风暴才是 CH CPU 的大头，
+      # 所以攒到 5000 并在 CH 侧开 async_insert（见 ClickHouseWriter）；
+      # 换的是 part 数量与请求次数，不换"写成功才提交 offset"的语义。
       max-poll-records: ${XSL_CH_BATCH_SIZE:5000}
       properties:
         fetch.max.wait.ms: 2000
-        # 低流量时不要让 consumer 空转拉小批：攒够 1MB 或等满上面的 wait 再返回
+        # 低流量时不要让 consumer 反复拉小批：攒够 1MB 或等满上面的 wait 再返回
         fetch.min.bytes: ${XSL_KAFKA_FETCH_MIN_BYTES:1048576}
         partition.fetch.bytes: ${XSL_KAFKA_PARTITION_FETCH_BYTES:4194304}
     listener:
       ack-mode: manual_immediate
       type: batch
-      # M2-22：并行度=分区数才有意义（1 分区时开多少线程都只有一个在拉）；配 4 分区取 4。
+      # 并行度受分区数硬顶（Kafka 的并发单位是分区，1 分区时开多少线程都只有一个在拉）；topic 是 4 分区，取 4。
       concurrency: ${XSL_CONSUMER_CONCURRENCY:4}
   jackson:
     property-naming-strategy: SNAKE_CASE
@@ -30,10 +30,9 @@ spring:
 xsl:
   stats:
     click-topic: ${XSL_CLICK_TOPIC:shortlink-click}
-    # 看板只读接口（M3-05，DESIGN 6.4「看板取数口径」）：不给 from/to 就取最近这么多小时；
-    # 上限 8 天是**实测定的**（ITER-M3 §3）：≤7d 每条 10–35ms，拉到 30d 要读 4,885 万行、
-    # 单条 3.0–4.5s，一页三条查询最多十几秒——那不是"看板"该有的体感，而长窗口对账本来就有
-    # recon-attribution.sh 那条离线路。要放开的前提是先给 click_stat_minute 加 blocked_pv 并重建 MV。
+    # 看板只读接口：不给 from/to 就取最近 default-window-hours 小时，窗口最长 max-window-days 天。
+    # 上限按明细表 FINAL 查询的耗时量级定：长窗口要扫上千万行、单条查询到秒级，不是看板的体感；
+    # 长窗口对账本来就走 scripts/recon-attribution.sh。要放宽先得给 click_stat_minute 补 blocked_pv 并重建 MV。
     default-window-hours: ${XSL_STATS_WINDOW_HOURS:24}
     max-window-days: ${XSL_STATS_MAX_DAYS:8}
     list-limit: ${XSL_STATS_LIMIT:20}
@@ -45,19 +44,18 @@ xsl:
     password: ${XSL_CH_PASSWORD}
     database: ${XSL_CH_DB:xsl}
   push:
-    # 归因回传（DESIGN 6.3-3 / 7.3）。endpoint 为空时每轮仍会取数，逐租户打告警并把这一批算进汇总的失败数
+    # 归因回传。endpoint 为空时每轮仍会取数，逐租户打告警并把这一批算进汇总的失败数
     # （`xsl_push_total` 不因此计数）；要彻底停投递置 enabled=false。本机由 compose 注入
     # http://mock:8050/mock/attribution/batches；刻意不把 mock 写成 depends_on：外部平台不该拖住事件消费者。
     enabled: ${XSL_PUSH_ENABLED:true}
     interval-ms: ${XSL_PUSH_INTERVAL:300000}
     initial-delay-ms: ${XSL_PUSH_DELAY:30000}
-    # 回看几个已关闭的分钟桶：它同时要吸收两件事——① 迟到点击（超过它的点击不进回传，边界写在 6.3）；
-    # ② **接缝**：窗口是 [截断now-回看, 截断now)，轮次每 interval 跑一次，回看 < 间隔分钟就每轮之间有
-    # 分钟永远不进任何窗口（M5-01 / 评审 F1）。所以这里的下限是「间隔分钟 + 1」= 5 + 1 = 6；
-    # 配小了代码会抬上来并在启动日志留一行「回看下限」，不是靠人记住这条算术。
+    # 回看几个已关闭的分钟桶，它同时吸收两件事：① 迟到点击（更晚的点击不进回传）；
+    # ② 窗口接缝——窗口是 [截断now-回看, 截断now)，轮次每 interval 跑一次，回看小于间隔分钟数时总有分钟永远不进任何窗口。
+    # 所以下限是「间隔分钟 + 1」= 5 + 1 = 6；配小了代码会抬上来并在启动日志留一行「回看下限」，不靠人记这条算术。
     lookback-minutes: ${XSL_PUSH_LOOKBACK:6}
     endpoint: ${XSL_PUSH_ENDPOINT:}
-    # 签名密钥（同时是 api key，DESIGN 9.4：本期 key 即 secret）。值来自 compose 注入，仓库不落明文
+    # 签名密钥（同时是 api key，当前 key 即 secret，未做分离）。值来自 compose 注入，仓库不落明文
     api-key: ${XSL_PUSH_API_KEY:}
     tenant-id: ${XSL_PUSH_TENANT_ID:1001}
     timeout-ms: ${XSL_PUSH_TIMEOUT_MS:5000}

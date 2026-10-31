@@ -8,8 +8,8 @@ spring:
     redis:
       host: ${XSL_REDIS_HOST:localhost}
       port: ${XSL_REDIS_PORT:6380}
-      # Redis 里的 sl:tenant:api 是 field=api_key、value=tenant_id 的映射，免密等于免鉴权。
-      # 当前阶段 HMAC 密钥就是这个 api_key 本身（key/secret 分离未做）。
+      # sl:tenant:api 是 field=api_key、value=tenant_id 的映射，而 api_key 当前同时就是 HMAC 密钥，
+      # 免密等于免鉴权。
       password: ${XSL_REDIS_PASSWORD:}
   cloud:
     gateway:
@@ -18,8 +18,8 @@ spring:
           uri: http://${XSL_ADMIN_HOST:localhost}:${XSL_ADMIN_PORT:8030}
           predicates:
             - Path=/api/**
-        # /s/** 不经这里：M1-10 由 nginx upstream 直连 jump×2（DESIGN 3.3 数据面不叠加管理面跳数，
-        # 单机上每一次转发都是 P99 成本）。Sentinel 按 IP 限流落到 jump 侧实现。
+        # /s/** 不经这里：由 nginx upstream 直连 jump×2，数据面不叠加管理面跳数（单机上每次转发都是 P99 成本）。
+        # 按 IP 限流在 jump 侧实现。
 
 xsl:
   auth:

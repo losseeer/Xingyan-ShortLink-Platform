@@ -23,8 +23,8 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.junit.jupiter.api.Assumptions.assumeTrue;
 
 /**
- * M2-11 活体验收（compose Redis @127.0.0.1:6380）：窗口计数的原子性、EXPIRE 只在首次设置、
- * 维度隔离、链接级阈值，以及 Redis 不可达时的进程内降级（DESIGN 8.3）。基础设施不通则整体跳过。
+ * 频控活体验收（compose Redis @6380）：窗口计数的原子性、EXPIRE 只在首次设置、维度隔离、链接级阈值，
+ * 以及 Redis 不可达时的进程内降级。基础设施不通则整体跳过。
  */
 class RateLimiterLiveTest {
 
@@ -132,7 +132,7 @@ class RateLimiterLiveTest {
     void perLinkOverrideBeatsGlobalDefault() {
         String code = "rlive05";
         mine.add(code);
-        RateLimiter limiter = limiter(redis, 1, 600);   // 全局阈值 1：不给覆盖的话第二次就被拦
+        RateLimiter limiter = limiter(redis, 1, 600);   // 全局阈值 1：链接级覆盖不生效的话第二次就会被拦
         assertTrue(limiter.check(code, "iphash-e", 5).allowed());
         assertTrue(limiter.check(code, "iphash-e", 5).allowed());
         RateLimiter.Decision third = limiter.check(code, "iphash-e", 5);
@@ -140,7 +140,10 @@ class RateLimiterLiveTest {
         assertEquals(3, third.counted());
     }
 
-    /** Redis 挂了不能把跳转一起打死：退化到进程内计数（DESIGN 8.3 的"频控退化为进程内计数"）。 */
+    /**
+     * Redis 不可达时跳转照常，频控退化到进程内计数：计数只在单进程内、各实例独立，
+     * 阈值按单进程口径生效，不因降级而消失。
+     */
     @Test
     void fallsBackToLocalWindowWhenRedisIsUnreachable() {
         LettuceConnectionFactory dead = new LettuceConnectionFactory("127.0.0.1", 6399);

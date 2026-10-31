@@ -1,8 +1,8 @@
 #!/usr/bin/env bash
-# M1-06 验收脚本（DEVELOPMENT_PLAN：创建 200+code / DB 三表+route_json 一致 / 非白名单 400 / 他租户 403）
+# M1-06 验收脚本：创建 200+code / DB 三表+route_json 一致 / 非白名单 400 / 他租户 403。
 # 同时覆盖路由规则契约：PUT /links/{code}/rules 的 HTTP 绑定、编译序、双轨一致、PATCH 不掉规则。
 # 口径：直连 sl-admin:8030 并注入 X-Tenant-Id（等价于网关放行之后的请求）；
-#       HMAC 签名与时间戳窗口不在本脚本里验，那是 accept-m1-04.sh 在网关上做的事。
+#       HMAC 签名与时间戳窗口由 accept-m1-04.sh 在网关上验。
 set -uo pipefail
 source "$(dirname "$0")/lib-devenv.sh"   # 口令从 deploy/compose/.env 注入，脚本里不写明文
 ADMIN="${ADMIN:-http://localhost:8030}"
@@ -54,7 +54,7 @@ CODES+=("$CODE")
 check "create-code-len7" 7 "${#CODE}"
 check "create-short-url" "https://xy1.test/$CODE" "$(jval "['data']['short_url']")"
 
-# ── 2. DB 三表 + route_json 一致（分片键不同，双库求和）
+# ── 2. DB 三表 + route_json 一致
 N_LINK=$($MYSQL -e "SELECT COUNT(*) FROM (SELECT 1 FROM xsl_00.short_link WHERE short_code='$CODE' UNION ALL SELECT 1 FROM xsl_01.short_link WHERE short_code='$CODE') t;" 2>/dev/null | tail -1)
 N_ROUTE=$($MYSQL -e "SELECT route_json FROM xsl_00.link_route WHERE short_code='$CODE' UNION ALL SELECT route_json FROM xsl_01.link_route WHERE short_code='$CODE';" 2>/dev/null | tail -1)
 N_IDX=$($MYSQL -e "SELECT COUNT(*) FROM (SELECT 1 FROM xsl_00.code_tenant_index WHERE short_code='$CODE' UNION ALL SELECT 1 FROM xsl_01.code_tenant_index WHERE short_code='$CODE') t;" 2>/dev/null | tail -1)
@@ -106,8 +106,8 @@ C=$(post "$TA" "$BODY2" "idem-$RUN-twice"); CODE2=$(jval "['data']['short_code']
 CODES+=("$CODE1")
 check "idempotent-same-code" "$CODE1" "$CODE2"
 
-# ── 8. M2-31 路由规则双轨（route_rule 行 + route_json.rules 编译产物）
-# 这一段专门补集成测试覆盖不到的东西：HTTP 上 Jackson 的 snake_case 绑定、以及 PUT 新路由本身。
+# ── 8. 路由规则双轨（route_rule 行 + route_json.rules 编译产物）
+# 补集成测试覆盖不到的部分：HTTP 层 Jackson 的 snake_case 绑定、以及 PUT 新路由本身。
 RULES='{"rules":[
   {"priority":20,"condition_type":"device","condition_op":"eq","condition_value":"ios",
    "target_type":"h5","target_url":"https://mock.ticketsales.test/ios"},

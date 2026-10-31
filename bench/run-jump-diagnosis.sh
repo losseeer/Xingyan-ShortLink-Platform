@@ -1,11 +1,8 @@
 #!/usr/bin/env bash
-# M2-00 诊断：把 P99 的尾巴归因到具体某一层，而不是继续猜 GC / 网络 / JVM。
-# 三层时间同时采样，缺口在哪、问题就在哪：
-#   ① wrk（客户端视角端到端）  ② nginx 日志 rt/uct/urt（逐请求精确）  ③ jump 服务端耗时（sum/count 增量=精确均值）
-# 判读：
-#   ② urt ≈ ① 而 ③ ≪ ②   → 上游应答里含排队时间，jump 自测处理很快 → 排队在连接/线程接受层
-#   ③ ≈ ② ≈ ①             → 业务处理本身慢，查实现路径
-#   ② urt ≪ ①              → 尾巴在 nginx↔客户端之间（loopback、wrk 与容器同机争 CPU）
+# M2-00 诊断：同一负载下同时采三层时间，缺口在哪层就归因到哪层。
+#   ① wrk（客户端端到端）  ② nginx 日志 rt/uct/urt（逐请求）  ③ jump 服务端耗时（sum/count 增量）
+# 判读：③≪②≈① → 排队在连接/线程接受层；③≈②≈① → 业务处理本身慢；
+#       ②≪① → 尾巴在 nginx 与客户端之间（loopback、wrk 与容器同机争 CPU）。
 source "$(dirname "$0")/lib-bench.sh"
 
 CONNS=${DIAG_CONNS:-200}
@@ -18,10 +15,8 @@ export BENCH_CODES_FILE="${BENCH_CODES_FILE:-$TMP_DIR/hot-codes.txt}"
 REPORT=$(report_new "m2-00-jump-diagnosis-c$CONNS")
 echo "报告：$REPORT"
 
-# 两个坑：① 该系列标签紧跟指标名、中间没空格，`$1=="http_server_requests_seconds_count"` 永远不成立
-#         （本机实测读成"0 次请求、均值 0ms"），必须用 index() 前缀匹配；
-#      ② Micrometer 的分位数是 10 分钟衰减窗口，含上一轮负载，只当趋势看；
-#         服务端耗时用 sum/count 增量算，那才是精确值。
+# ① 该系列标签紧跟指标名、中间没空格，`$1=="http_server_requests_seconds_count"` 不成立，须用 index() 前缀匹配；
+# ② Micrometer 分位数是 10 分钟衰减窗口，含之前负载，只当趋势看；服务端耗时用 sum/count 增量算才是精确值。
 jump_snap() { # 输出 "<count> <sum>"，两实例 /s/{code} 系列合并
   curl -s -m 5 "http://127.0.0.1:8020/actuator/prometheus" "http://127.0.0.1:8022/actuator/prometheus" \
     | awk '
@@ -36,8 +31,7 @@ jump_p() { # jump_p <quantile> —— 两实例取较大者（仅趋势用）
 }
 
 read -r BEFORE_CNT BEFORE_SUM <<< "$(jump_snap)"
-# 不要数 /var/log/nginx/access.log 的行数：镜像里它是 /dev/stdout 的软链接，
-# `wc -l < access.log` 永远读不到 EOF（本机实测挂死两次）。日志一律走 docker logs。
+# /var/log/nginx/access.log 是指向 /dev/stdout 的软链接，wc -l 读不到 EOF；日志一律走 docker logs。
 ( sleep $((SECS - 6)); { jump_p 0.5; jump_p 0.99; jump_p 0.999; } > "$TMP_DIR/diag-q.txt"; ) &
 SAMPLER=$!
 

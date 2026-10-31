@@ -1,8 +1,7 @@
 #!/usr/bin/env bash
-# M2-00 负载曲线：逐个并发点各跑一段，同时采 jump 自测耗时、线程状态、容器 CPU，
-# 用来回答两个问题：① SLO 的 P99<50ms 在**目标负载**（≥2000 QPS）下究竟达不达标；
-# ② 饱和区的尾巴是 CPU 调度排队、还是被下游（Kafka/Redis）阻塞。
-# 口径提醒：M1-11 的"未达标"是在 200 连接（≈10× 目标负载）下测的；判定 SLO 必须说清在多大负载上判。
+# M2-00 负载曲线：逐个并发点各跑一段，同时采 jump 自测耗时、线程状态、容器 CPU。
+# 回答两件事：SLO 在目标负载下达不达标；饱和区的尾巴是 CPU 调度排队还是被下游（Kafka/Redis）阻塞。
+# 判定 SLO 必须先说清在多大负载上判。
 source "$(dirname "$0")/lib-bench.sh"
 
 POINTS=${CURVE_POINTS:-"4 8 16 32 64 128 200"}
@@ -39,9 +38,8 @@ kafka_wait_ns() {
   echo "|---|---|---|---|---|---|---|---|---|---|"
 } >> "$REPORT"
 
-# 先跑一段丢弃：容器重建后的首个数据点会被 JIT 预热、Caffeine 冷启与上一轮写入引发的
-# ClickHouse 合并污染（本机实测首点 c=4 只有 1,016 QPS / p99 379ms，比 c=200 还差 4 倍，
-# 这种点写进报告只会误导）。等合并排空再正式采样。
+# 先跑一段丢弃：容器重建后的首个数据点会被 JIT 预热、Caffeine 冷启与 ClickHouse 合并污染，
+# 写进报告只会误导；等合并排空再正式采样。
 step() { printf '%s\n' "$1" >&2; }
 step "预热 12s（结果丢弃）…"
 BENCH_CODES_FILE="$BENCH_CODES_FILE" wrk -t4 -c32 -d12s -s "$BENCH_DIR/wrk/jump-path.lua" http://127.0.0.1:80 >/dev/null 2>&1
@@ -74,8 +72,7 @@ print(f"{(s1 - s0) / n * 1000:.3f}ms/{int(c1 - c0)}次")
 PY
 )
   NON302=$(grep -oE "[0-9]+ non-2xx or 3xx" "$TMP_DIR/curve-wrk.txt" | awk '{print $1}' | head -1); NON302=${NON302:-0}
-  # 取值靠字段名而不是"两个锚点之间的贪婪 .*"：上一版用 sed 抠 p50，遇到 us 单位就整体失配，
-  # 把整行摘要写进了报告表格里（2026-10-03-1414 存档首点即如此，值本身仍可读）。
+  # 按字段名取值，不用"两锚点之间的贪婪 .*"：单位换成 us 时整条匹配会失效。
   field() { awk -v k="$1" '{for(i=1;i<=NF;i++){if(split($i,a,"=")==2 && a[1]==k){print a[2]; exit}}}'; }
   QPS=$(field QPS <<< "$PARSED"); P50=$(field p50 <<< "$PARSED")
   P99=$(field p99 <<< "$PARSED"); PMAX=$(field max <<< "$PARSED")

@@ -25,10 +25,10 @@ import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assumptions.assumeTrue;
 
 /**
- * 假订单落库的活体验收（compose MySQL @3307 的 {@code xsl_mock.mock_order}，M3-04）。
+ * 假订单落库的活体验收（compose MySQL @3307 的 xsl_mock.mock_order）。
  *
- * <p>盯的是幂等：同一 {@code order_id} 重发不能再插一行。这一条如果坏了，端到端对账 ② 的分母
- * 会虚高，而症状表现为"转化率莫名偏低"——离真凶很远，所以要在离真凶最近的地方拦住。
+ * 盯幂等：同一 order_id 重发不能再插一行。坏了会让对账分母虚高，症状是"转化率莫名偏低"，
+ * 离真因很远，所以在离真因最近处拦住。
  */
 class MockOrderLiveTest {
 
@@ -116,8 +116,8 @@ class MockOrderLiveTest {
         assertEquals("cp-recon", r.get("campaign_id"));
         assertEquals("ch-recon", r.get("channel_id"));
         assertEquals("pr-1", r.get("promoter_id"));
-        // 比对 LocalDateTime 对象而不是它的字符串形态：驱动回来的 toString 带 'T'，
-        // 断成"2026-10-11 15:04:05"会失败，而库里存的其实是对的（我这轮就先踩在这上面）。
+        // 比对 LocalDateTime 对象而不是字符串形态：驱动回来的 toString 带 'T'，
+        // 拿空格形式的串比较会失败，而库里存的其实是对的。
         assertEquals(LocalDateTime.of(2026, 10, 11, 15, 4, 5), r.get("first_click_time"));
         assertEquals(LocalDateTime.of(2026, 10, 11, 15, 7, 5), r.get("last_click_time"));
     }

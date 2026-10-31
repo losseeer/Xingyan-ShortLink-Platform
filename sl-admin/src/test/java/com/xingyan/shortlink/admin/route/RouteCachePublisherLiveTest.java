@@ -32,8 +32,8 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.junit.jupiter.api.Assumptions.assumeTrue;
 
 /**
- * 缓存回写那一半的方向盘（DESIGN 8.4，M3-02，活体 compose Redis @6380）：
- * 补偿链路会把历史 outbox 整批重放一遍，"只许变新"必须是实测性质而不是注释里的承诺。
+ * 路由缓存回写方向的活体验收（compose Redis @6380，不可达整体跳过）：
+ * 补偿链路会把历史 outbox 整批重放一遍，缓存侧"只许变新"必须由测试钉住。
  */
 class RouteCachePublisherLiveTest {
 
@@ -120,11 +120,9 @@ class RouteCachePublisherLiveTest {
     }
 
     /**
-     * 广播跟着"缓存到底有没有被写动"走（DESIGN 8.4，M3-02）。两件事一起测：
-     * ① 发布端真的把短码发上了那个通道——通道串写错时两端各自都"成功"，缓存照旧等 30s 才收敛；
-     * ② 被 version 守卫挡下时**不**发广播——重放历史积压时绝大多数事件一行都不改，
-     *    为它们各发一条通知只会让两个 jump 实例白清一遍本地缓存。
-     * 订阅端与双实例的收敛时间在 {@code scripts/accept-m3-02.sh} 里测。
+     * 广播跟着"缓存到底有没有被写动"走：发布端要把短码发上失效通道（通道串写错时两端各自都"成功"，
+     * 缓存要等 TTL 才收敛）；被 version 守卫挡下时不广播——重放历史积压时绝大多数事件一行都不改，
+     * 为它们各发一条通知只会让订阅方无效地清本地缓存。订阅端与多实例收敛时间在部署验收脚本里测。
      */
     @Test
     void broadcastFollowsWhetherTheCacheActuallyChanged() throws Exception {

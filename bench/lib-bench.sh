@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # bench 公用件：凭据装载、指标快照、宿主与 JVM 事实、报告命名。
-# 各 run-*.sh 顶部 source 本文件；不要在终端里手敲口令——一律经 lib-devenv 从 .env 取。
+# 各 run-*.sh 顶部 source 本文件；口令一律经 lib-devenv 从 .env 取，不在终端手敲。
 set -uo pipefail
 
 BENCH_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
@@ -28,7 +28,7 @@ jump_metric() { # jump_metric <指标名(含 label 片段)>
 
 # 路由层级分布快照：命中率 = (local + redis) / 总查询
 snap_routes() {
-  # 标签顺序是 {instance=...,level=...}，所以匹配式必须用 .* 跨过去
+  # 标签顺序是 {instance=...,level=...}，匹配式需用 .* 跨过标签名
   echo "local=$(jump_metric 'xsl_jump_route_lookup_total.*level="local"')" \
        "redis=$(jump_metric 'xsl_jump_route_lookup_total.*level="redis"')" \
        "db=$(jump_metric 'xsl_jump_route_lookup_total.*level="db"')" \
@@ -36,10 +36,8 @@ snap_routes() {
        "requests=$(jump_metric 'xsl_jump_requests_total')"
 }
 
-# GC 停顿证据：Boot 自带 jvm_gc_pause 直方图，比看 CPU 百分比更能指认 SerialGC 的影响
 # GC 停顿证据：Boot 自带 jvm_gc_pause_seconds（count/sum/max，按 action 分序列）。
-# 注意标签值里带空格（action="end of minor GC"），所以取值只能用最后一列，
-# 不能按 $2 解析——本机第一版就这么读成了 0，白跑一轮。
+# 标签值里带空格（action="end of minor GC"），取值只能用最后一列。
 snap_gc() {
   local acc=""
   for p in 8020 8022; do
@@ -59,7 +57,7 @@ snap_gc() {
 consumer_lag() {
   $COMPOSE exec -T kafka /opt/kafka/bin/kafka-consumer-groups.sh --bootstrap-server localhost:9092 \
     --describe --group sl-consumer 2>/dev/null \
-    | awk 'NR>1 && $6 ~ /^[0-9]+$/ {s+=$6} END {print s+0}'   # 第 6 列才是 LAG（4/5 是 offset）
+    | awk 'NR>1 && $6 ~ /^[0-9]+$/ {s+=$6} END {print s+0}'   # LAG 在第 6 列（4/5 是 offset）
 }
 
 host_facts() {
@@ -73,10 +71,8 @@ host_facts() {
 EOF
 }
 
-# 环境快照：把"这台机器此刻测得准不准"写进每份报告头部。
-# 实测教训：宿主 16G 用满、loadavg 一度到 26（10 核）时，同一份曲线两次跑差 2–4 倍。
-# 没有这一栏，读者会把环境噪声误读成性能变化。用 python 解析而不是 awk——
-# awk 脚本嵌在 bash 双引号里转义极易出错（本机就踩了一次 syntax error）。
+# 环境快照：把此刻的宿主负载与容器内存写进每份报告头部，用于区分环境噪声与性能变化。
+# 用 python 解析 docker 输出而不是 awk——awk 嵌在 bash 双引号里转义易出错。
 env_snapshot() {
   python3 - <<'PYX'
 import json, re, subprocess
@@ -92,8 +88,7 @@ for line in sh("docker stats --no-stream --format '{{.Name}}\t{{.MemUsage}}'").s
     parts = line.split("\t")
     if len(parts) < 2:
         continue
-    # 字段名必须是 MemUsage：写成 MemoryUsage 时 docker 不报错、只输出空串，
-    # 于是这里的合计静默变成 0——正是 PS-18 说的"数字不对但不报错"。
+    # 字段名必须是 MemUsage：写成 MemoryUsage 时 docker 不报错、只输出空串，合计会静默变 0。
     v = parts[-1].split("/")[0]
     m = re.match(r"([\d.]+)\s*(GiB|MiB|KiB|B)", v)
     if not m:
@@ -111,7 +106,7 @@ print(f"- 事件链后台：ClickHouse 合并中 {merges or '?'} 个、未完成
 PYX
 }
 
-report_new() { # report_new <文件名后缀> —— 返回本轮报告路径；bench/reports/ 只增不改（见 DEVELOPMENT_PLAN）
+report_new() { # report_new <文件名后缀> → 本轮报告路径；bench/reports/ 只增不改
   local f="$REPORT_DIR/$(date '+%Y-%m-%d-%H%M')-$1.md"
   { echo "# 压测存档：$1"; echo; host_facts; env_snapshot; echo; } > "$f"
   echo "$f"

@@ -28,11 +28,11 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.junit.jupiter.api.Assumptions.assumeTrue;
 
 /**
- * M3-02 补偿链路的活体验收（compose MySQL @3307 / Redis @6380）。
+ * outbox 补偿链路的活体验收（compose MySQL @3307 / Redis @6380，不可达整体跳过）。
  *
- * <p><b>断言只看终态，不看计数器</b>：部署里的 admin 容器同一个任务每 5s 也在扫这张表，
- * 谁先拿到这一行都可能（ITER-M3 §4 第一条记过同一类"两个写入方并存"）。终态是两边共同保证的东西，
- * 计数器不是。指标的口径在 {@code scripts/accept-m3-02.sh} 里对着容器的 /actuator/prometheus 断。
+ * 断言只看终态、不看计数器：部署里的 admin 容器同一个任务每 5s 也在扫这张表，
+ * 两个写入方谁先处理这一行都可能；终态是双方共同保证的，计数器不是。指标在对容器
+ * /actuator/prometheus 的验收脚本里断。
  */
 class OutboxSyncServiceLiveTest {
 
@@ -133,9 +133,8 @@ class OutboxSyncServiceLiveTest {
     }
 
     /**
-     * 一律走"只补偿这一条"的定点模式：扫描按 id 升序，本机首次上线时历史积压有 7,955 行，
-     * 整批模式要等好几轮才轮到测试自己插的那一行（第一轮跑就是这么假失败的）。
-     * 容器里那个定时任务仍在跑整批，所以断言看的还是终态而不是计数。
+     * 一律走"只补偿这一条"的定点模式：扫描按 id 升序，有积压时整批模式要等好几轮
+     * 才轮到本轮插入的行。
      */
     private void sync(String code, int maxRetry) {
         service(maxRetry).syncOnce(code);
@@ -149,8 +148,8 @@ class OutboxSyncServiceLiveTest {
     }
 
     /**
-     * 最坏的那种不一致：创建时 {@code insertRouteAndIndex} 整段没跑完，路由表缺行（跳转永久 404），
-     * 归属索引也缺（管理面按码查不到）。补行必须把这一对一起补回来。
+     * 最坏的不一致：创建时 {@code insertRouteAndIndex} 整段没跑完，路由表缺行（跳转永久 404）、
+     * 归属索引也缺（管理面按码查不到）；补行必须把这一对一起补齐。
      */
     @Test
     void createsTheMissingRouteRowAndItsTenantIndex() {
@@ -222,8 +221,8 @@ class OutboxSyncServiceLiveTest {
     }
 
     /**
-     * 坏事件不能永远占着待投递：到上限置 {@code 2}（"要人看"的终态），并且不再被扫。
-     * 循环次数是有意多给的——容器里那个任务也在推进同一个计数，双方都可能各写一次。
+     * 坏事件不能永远占着待投递：到上限置 {@code 2}（需要人工介入的终态），并且不再被扫。
+     * 循环次数有意多给：这一计数也在被容器的定时任务并发推进。
      */
     @Test
     void aBadEventStopsBeingRetriedInsteadOfHangingForever() {
@@ -237,8 +236,8 @@ class OutboxSyncServiceLiveTest {
         assertEquals(2, outboxStatus(code), "连续失败到上限要置为失败，而不是每轮把整批额度吃一遍");
         assertNull(routeRow(code), "补偿失败不该凭空造出一条路由来");
 
-        // 再等一轮容器自己的定时任务（5s）：它如果把这行改回待投递，说明两个写入方在互相覆盖，
-        // 那是真问题，不该被这条测试的快循环盖过去。
+        // 再等一轮容器自己的定时任务（5s）：它若把这行改回待投递，说明两个写入方在互相覆盖，
+        // 是真问题，不该被这条测试的快循环掩盖。
         sleepPastContainerRound();
         assertEquals(2, outboxStatus(code), "置 2 之后不该再被任何一方打开");
         assertTrue(jdbc.queryForList("SELECT id FROM outbox WHERE aggregate_id = ? AND status = 0", code).isEmpty(),
@@ -246,17 +245,9 @@ class OutboxSyncServiceLiveTest {
     }
 
     /**
-     * 死信不是终点（M5-05，评审 F3）。上一条测试钉住了"置 2 之后没人再碰它"，
-     * 而这一条钉住它的另一半：<b>人想碰的时候必须碰得到</b>。
-     * 在此之前 {@code status=2} 是有指标、没动作的终态，运维只剩直接改库这条路——
-     * 而手工 {@code UPDATE link_route} 恰好绕过了整套 version 条件写。
-     *
-     * <p>三段都要成立，少一段这个开关就不值得存在：
-     * ① 常规补偿（含容器里那个定时任务）永远看不见死信——自动捞会让坏事件重新吃满批次额度；
-     * ② 带 {@code includeDead} 的定点补偿能把已经修好的 payload 投出去，并把行收到 {@code 1}
-     *    （只把路由表推进、状态却留在 2 的话，台账与指标就互相矛盾）；
-     * ③ 死信里那条"已经被更高版本取代"的事件重放之后<b>不许</b>把路由写回旧值——
-     *    这条性质在常规路径上已经验过，这里要的是它对死信同样成立，否则开关不敢用于生产。
+     * 死信不是终点：常规补偿（含容器的定时任务）永远看不见 {@code status=2}，自动捞起会让坏事件反复消耗整批额度；
+     * 带 {@code includeDead} 的定点补偿能把修好的 payload 投出去并把行收到 {@code 1}（停在 2 会让台账与指标矛盾）；
+     * version 守卫对死信同样成立——已被更高版本取代的事件重放只算 superseded，不许把路由写回旧值。
      */
     @Test
     void aDeadEventIsInvisibleToRelayButResurrectableOnDemand() {
@@ -265,7 +256,7 @@ class OutboxSyncServiceLiveTest {
         awaitStatus(code, 2, 6);
         assertEquals(2, outboxStatus(code), "前置：先让它真的成为死信");
 
-        // ① 把 payload 修好，但只跑常规补偿：这一行不许被打开
+        // 把 payload 修好，但只跑常规补偿：这一行不许被打开
         jdbc.update("UPDATE outbox SET payload_json = CAST(? AS JSON), retry_count = 0 WHERE aggregate_id = ?",
                 "{\"short_code\":\"" + code + "\",\"route_json\":" + routeJson(code, 7, "https://mock.ticketsales.test/resurrected") + "}",
                 code);
@@ -274,7 +265,7 @@ class OutboxSyncServiceLiveTest {
         assertEquals(2, outboxStatus(code), "没点名就不许捞");
         assertNull(routeRow(code), "没捞起来就不该有路由行");
 
-        // ② 点名捞：payload 已经是好的，这一趟要落库并把行收到 1
+        // 点名捞：payload 已经修好，这一趟要落库并把行收到 1
         OutboxSyncService.Summary revived = service(10).syncOnce(code, true);
         assertEquals(1, revived.scanned(), "includeDead=true 才把 status=2 一起扫");
         assertEquals(1, revived.scannedDead(), "扫描出来的这一行原本的状态要报得出来（运维要知道自己捞了几条）");
@@ -285,7 +276,7 @@ class OutboxSyncServiceLiveTest {
         assertEquals(1, outboxStatus(code), "复活成功要收到 1——停在 2 的话台账与指标互相矛盾");
         assertNotNull(redis.opsForValue().get("sl:r:" + code), "复活也要把缓存带上，否则第一次跳转白打一次 DB");
 
-        // ③ 已经比表里旧的那条死信：捞起来只能算 superseded，不许把 version 写回去
+        // 比表里旧的那条死信：捞起来只能算 superseded，不许把 version 写回去
         String older = track();
         putRoute(older, 9, "https://mock.ticketsales.test/current");
         jdbc.update("INSERT INTO outbox (aggregate_type, aggregate_id, tenant_id, event_type, payload_json, status, retry_count) "

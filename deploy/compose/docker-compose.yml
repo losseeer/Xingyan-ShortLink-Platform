@@ -3,8 +3,13 @@ name: xsl
 # 容器网络内的中间件地址（宿主默认值写在各自 application.yml 的 ${VAR:default} 里）。
 # 四个应用共用同一份环境变量命名空间：每个服务只读自己用到的键，多余注入不影响行为，
 # 换来的是 compose 里少四处近似重复、且 `make demo` 一条 env 改址即可整体迁移。
-# 口令一律从 deploy/compose/.env 注入（该文件不入库，模板见 .env.example）：
-# compose 在项目目录（= 本文件所在目录）自动读 .env，`:?` 让缺失时立刻报错而不是带空串起栈。
+#
+# 口令一律从 deploy/compose/.env 注入：该文件不入库（见 .gitignore），模板是 .env.example，
+# 随机口令由 `make devenv` 生成。compose 在项目目录（= 本文件所在目录）自动读 .env，
+# `:?` 让缺失时立刻报错而不是带空串起栈。
+#
+# 需要运行期调档的开关都要在这里显式透传：不透传时容器只看到镜像内 yml 的默认值，
+# "改一个环境变量就生效"就只存在于宿主机的 java -jar。
 x-app-env: &app-env
   XSL_MYSQL_HOST: mysql
   XSL_MYSQL_PORT: "3306"
@@ -18,22 +23,22 @@ x-app-env: &app-env
   XSL_CH_USER: xsl_app
   XSL_CH_PASSWORD: ${XSL_CH_PASSWORD:?缺少 XSL_CH_PASSWORD，请见 deploy/compose/.env.example}
 
-# 重启策略：六个应用容器 `restart: always`，五个有状态容器 `unless-stopped`（口径见 DESIGN 8.3）。
-# 状态面缺策略时的形状是：宿主机或守护进程重启后应用回来了、数据库没回来，应用对着死库空转，
-# 只有再跑一次 `make up` 才会被顺手修好——所以这件事从没被任何验收脚本当成缺陷报出来。
-# 为什么这里选 `unless-stopped` 而不是 `always`：两者对"进程自己死了"（崩溃、被 OOM 杀）都会自愈，
-# 差别只在**人为停止**——`docker stop xsl-mysql-1` 之后再重启守护进程，always 会把它强行拉回来，
+# 重启策略：六个应用容器 `restart: always`，五个有状态容器 `unless-stopped`。
+# 状态面必须有策略，否则宿主机或守护进程重启后应用回来了、数据库没回来，应用就对着死库空转。
+# 选 `unless-stopped` 而不是 `always`：两者对"进程自己死了"（崩溃、被 OOM 杀）都会自愈，差别只在人为停止——
+# `docker stop xsl-mysql-1` 之后再重启守护进程，always 会强行把它拉回来，
 # unless-stopped 尊重"我是有意停它的"（演练、备份、轮换口令期间把它停着，不该被后台唤醒）。
-# 另一条实测事实别混进来：这两种策略都**不覆盖运行中的 `docker stop`/`docker kill`**（Docker 把人为停止当成意图，
-# 不参与重启），只有容器内 PID 1 自己死掉才会自愈——见 ITER-M3 §4 与 scripts/accept-m5-03.sh 的 S4。
+#
+# 两种策略都不覆盖运行中的 `docker stop`/`docker kill`：人为停止算意图、不参与重启，
+# 只有容器内 PID 1 自己死掉才会自愈。
 
 services:
 
   mysql:
     image: mysql:8.4
     restart: unless-stopped
-    # 宿主机 Homebrew mysqld 占用 127.0.0.1:3306（IPv4 回环优先于 Docker 的 *:3306），
-    # 故宿主侧走 3307；容器网络内其他服务仍用 mysql:3306。
+    # 宿主 Homebrew mysqld 占用 127.0.0.1:3306（IPv4 回环优先于 Docker 的 *:3306），故宿主侧走 3307；
+    # 容器网络内其他服务仍用 mysql:3306。
     ports: ["127.0.0.1:3307:3306"]
     environment:
       MYSQL_ROOT_PASSWORD: ${XSL_MYSQL_PASSWORD:?缺少 XSL_MYSQL_PASSWORD，见 deploy/compose/.env.example}
@@ -42,7 +47,7 @@ services:
       - ./init/mysql:/docker-entrypoint-initdb.d:ro
     command: --character-set-server=utf8mb4 --collation-server=utf8mb4_bin
     healthcheck:
-      # 口令从容器自己的 env 取（MYSQL_ROOT_PASSWORD），命令行与文件里都不落明文
+      # `$$` 被 compose 转成字面 `$`，口令由容器自己的 env 展开，不进命令行
       test: ["CMD-SHELL", "mysqladmin ping -h 127.0.0.1 -uroot -p\"$$MYSQL_ROOT_PASSWORD\""]
       interval: 5s
       timeout: 3s
@@ -55,11 +60,11 @@ services:
     # 宿主侧直连走 6380；容器网络内其他服务仍用 redis:6379。
     ports: ["127.0.0.1:6380:6379"]
     mem_limit: 512m
-    # M5-04：Redis 从"没有认证"改成"必须认证"。这把 key 在 DESIGN 9.4 里是租户 api_key → HMAC secret 的映射，
-    # 谁能连上谁就拿到了调管理面的全部权限——此前它是**免密且发布在 0.0.0.0** 的。
+    # Redis 必须认证：sl:tenant:api 里是租户 api_key → HMAC secret 的映射，
+    # 谁能连上谁就拿到了调管理面的全部权限。
     # 口令只进容器 env（和 MYSQL_ROOT_PASSWORD 同一个位置），命令行与宿主机 ps 里都不出现明文：
-    # redis-cli 自己会读 REDISCLI_AUTH，所以仓库里 20 多处 `docker exec … redis-cli` 一行都不用改，
-    # 健康检查也一样走这条路（这就是故意不写 -a 的原因：写 -a 就等于把口令放进 argv）。
+    # redis-cli 自己会读 REDISCLI_AUTH，所以仓库里那些 `docker exec … redis-cli` 与健康检查
+    # 都不必写 -a——写 -a 等于把口令放进 argv。
     environment:
       XSL_REDIS_PASSWORD: ${XSL_REDIS_PASSWORD:?缺少 XSL_REDIS_PASSWORD，见 deploy/compose/.env.example（make devenv 会生成）}
       REDISCLI_AUTH: ${XSL_REDIS_PASSWORD}
@@ -100,10 +105,11 @@ services:
       timeout: 5s
       retries: 12
 
-  # M2-22：1 分区把 consumer 的并行度硬顶在 1（Kafka 的并发单位是分区）。4 分区对正确性无影响：
+  # 4 分区：consumer 的并行度受分区数硬顶（Kafka 的并发单位是分区），对正确性无影响——
   # producer 以 short_code 为 key，同一码仍落同一分区、码内顺序不变，跨码之间本无顺序语义；
-  # 重复投递仍由 event_id + ReplacingMergeTree 消化（DESIGN 8.4）。
-  # 分区"只增不减"与幂等判断都放进 ensure-topic.sh —— 直接串一条 `--alter --partitions`
+  # 重复投递仍由 event_id + ReplacingMergeTree 消化。
+  #
+  # 分区"只增不减"与幂等判断都放进 ensure-topic.sh：直接串一条 `--alter --partitions`
   # 会在已达标时退出 1，而这个一次性容器是 consumer 的 service_completed_successfully 前置条件。
   kafka-init:
     image: apache/kafka:3.8.1
@@ -131,18 +137,18 @@ services:
       - ./init/clickhouse:/docker-entrypoint-initdb.d:ro
       # 给容器内 default 用户开 access_management，否则 `make ch-init` 的 CREATE/GRANT 会被拒
       - ./init/clickhouse/users.d/local-admin.xml:/etc/clickhouse-server/users.d/local-admin.xml:ro
-      # BACKUP/RESTORE 的路径白名单：不开则 `make backup` 第一步就写不出文件（DESIGN 8.3 第六行，M3-09）
+      # BACKUP/RESTORE 的路径白名单：不开则 `make backup` 第一步就写不出文件
       - ./init/clickhouse/config.d/backups.xml:/etc/clickhouse-server/config.d/backups.xml:ro
-      # 应用账号 xsl_app 不写进 users.d XML —— 那种文件只能落明文口令，一入库就等于泄露。
+      # 应用账号 xsl_app 不写进 users.d XML——那种文件只能落明文口令，一入库就等于泄露。
       # 改由 `make ch-init`（scripts/init-ch-user.sh）用 CREATE/ALTER USER + GRANT 建号，
-      # 口令运行时从 deploy/compose/.env 经 SQL 进容器；全新卷与已有卷走同一条路径。
+      # 口令运行时从 .env 经 SQL 进容器；全新卷与已有卷走同一条路径。
     healthcheck:
       test: ["CMD-SHELL", "clickhouse-client --query 'SELECT 1' >/dev/null"]
       interval: 5s
       timeout: 5s
       retries: 20
 
-  # ===================== 应用面（M1-10）=====================
+  # ===================== 应用面 =====================
   # 镜像由 scripts/build-images.sh 产出（宿主 mvn package → COPY jar），compose 只消费 tag；
   # 需要 rebuild 时：make images（见 Makefile）。
 
@@ -172,8 +178,7 @@ services:
     environment:
       <<: *app-env
       SERVER_PORT: "8030"
-      # outbox 补偿任务的开关要能"改一个环境变量就生效"，否则它只存在于宿主机的 java -jar 里
-      # （M2-33 那个 mode 假开关的同一课，见 ITER-M2 §4）。
+      # outbox 补偿任务的开关与定时间隔
       XSL_OUTBOX_SYNC: ${XSL_OUTBOX_SYNC:-true}
       XSL_OUTBOX_SYNC_INTERVAL: ${XSL_OUTBOX_SYNC_INTERVAL:-5000}
     ports: ["127.0.0.1:8030:8030"]
@@ -183,13 +188,12 @@ services:
     healthcheck:
       <<: *http-health
 
-  # 数据面多实例（DESIGN 3.3「单机 ≠ 单实例」）：两个显式服务而非 --scale，
+  # 数据面多实例（单机 ≠ 单实例）：两个显式服务而非 --scale，
   # 因为 nginx upstream 需要稳定的容器 DNS 名，且验收要 `docker kill xsl-jump-1` 按名逐个摘除。
   jump-1:
     image: xsl/jump:dev
-    # 512m 是 Docker VM 只有 3.9G 时收出来的值；实测 jump 常驻 473–509MiB 长期贴顶，
-    # 有被 OOM-kill 的风险。VM 提到 8G 后按 DESIGN 3.3 的口径给 768m（堆 = 55% ≈ 422M）。
-    # 注意：这消除的是稳定性隐患，M1-11/M2-00 两轮都证明它对 P99 无改善（见 ITER-M2 §4）。
+    # jump 常驻约 500MiB，768m 是留出余量、消除 OOM-kill 风险（堆 = MaxRAMPercentage 55% ≈ 422M）。
+    # 这只是稳定性余量，对 P99 无改善；GC 策略的对照档见 overrides/bench-g1.yml。
     mem_limit: 768m
     restart: always
     environment:
@@ -199,19 +203,16 @@ services:
       # ip_hash 的盐：不给默认值——用 application.yml 里那个仓库公开的常量盐，等于没做匿名化
       XSL_IP_SALT: ${XSL_IP_SALT:?缺少 XSL_IP_SALT，见 deploy/compose/.env.example}
       XSL_JUMP_WAL_DIR: /app/data/wal
-      # 跳转形态与 URL Link provider 要能"改一个环境变量就切回去"（DESIGN 6.2 的真开关）。
-      # 不透传的话，application.yml 里的 ${XSL_JUMP_MODE:...} 永远只能看到默认值，
-      # 开关等于只在宿主机 java -jar 时才存在——那不算支持。
+      # 跳转形态与 URL Link provider
       XSL_JUMP_MODE: ${XSL_JUMP_MODE:-dynamic}
       XSL_JUMP_URLLINK_PROVIDER: ${XSL_JUMP_URLLINK_PROVIDER:-mock}
-      # 判定依据的两个旋钮同样要透传（M4-08 的负向组要把 is_bot 阈值压到 0 再复原，
-      # 不透传的话 application.yml 里那两个 ${XSL_...:默认} 只在宿主机 java -jar 时才生效）。
+      # 判定依据的两个旋钮：负向组要把 is_bot 阈值压到 0 再复原
       XSL_RISK_IS_BOT_THRESHOLD: ${XSL_RISK_IS_BOT_THRESHOLD:-40}
       XSL_RISK_REFRESH_SECONDS: ${XSL_RISK_REFRESH_SECONDS:-30}
     ports: ["127.0.0.1:8020:8020"]  # 宿主端口仅供直连调试；对外入口是 nginx :80
     volumes:
       - ./data/jump-wal/jump-1:/app/data/wal
-    # 依赖刻意不含 kafka：数据面在事件通道不可达时必须继续 302（走 WAL，DESIGN 8.3）。
+    # 依赖刻意不含 kafka：数据面在事件通道不可达时必须继续 302（走 WAL）。
     depends_on:
       mysql: {condition: service_healthy}
       redis: {condition: service_healthy}
@@ -230,8 +231,6 @@ services:
       XSL_JUMP_WAL_DIR: /app/data/wal
       XSL_JUMP_MODE: ${XSL_JUMP_MODE:-dynamic}
       XSL_JUMP_URLLINK_PROVIDER: ${XSL_JUMP_URLLINK_PROVIDER:-mock}
-      # 判定依据的两个旋钮同样要透传（M4-08 的负向组要把 is_bot 阈值压到 0 再复原，
-      # 不透传的话 application.yml 里那两个 ${XSL_...:默认} 只在宿主机 java -jar 时才生效）。
       XSL_RISK_IS_BOT_THRESHOLD: ${XSL_RISK_IS_BOT_THRESHOLD:-40}
       XSL_RISK_REFRESH_SECONDS: ${XSL_RISK_REFRESH_SECONDS:-30}
     ports: ["127.0.0.1:8022:8020"]
@@ -250,25 +249,23 @@ services:
     environment:
       <<: *app-env
       SERVER_PORT: "8040"
-      # M2-22：并行度要在不重新构建镜像的前提下调档（A/B 三种并行度），所以走 compose 插值
+      # 消费者并行度（受 topic 分区数硬顶）
       XSL_CONSUMER_CONCURRENCY: ${XSL_CONSUMER_CONCURRENCY:-4}
-      # M3-03 归因回传：mock 宣发平台在 compose 网络内的地址 + 签名用的演示 key。
+      # 归因回传：mock 宣发平台在 compose 网络内的地址 + 签名用的演示 key
       XSL_PUSH_ENDPOINT: ${XSL_PUSH_ENDPOINT:-http://mock:8050/mock/attribution/batches}
       XSL_PUSH_API_KEY: ${XSL_PUSH_API_KEY:-xy-key-push-mock-001}
       XSL_PUSH_TENANT_ID: ${XSL_PUSH_TENANT_ID:-1001}
-      # 这三个也要透传，否则 yml 里的 ${XSL_PUSH_ENABLED:...} 只能看到镜像构建时的默认值，
-      # "改一个环境变量就关掉定时投递"就只存在于宿主机上（M2-33 那个假开关的同一课）。
+      # 投递开关、间隔与回看分钟数
       XSL_PUSH_ENABLED: ${XSL_PUSH_ENABLED:-true}
       XSL_PUSH_INTERVAL: ${XSL_PUSH_INTERVAL:-300000}
-      # 6 = 间隔 5 分钟 + 1（接缝下限，M5-01）。这里必须与 yml 同步改：compose 的值是注入的，
-      # 只改 yml 默认值的话活体容器仍然看到 3，缺陷照旧——同一课记在 M2-33。
+      # 6 = 间隔 5 分钟 + 1，接缝下限；compose 是注入方，改 yml 默认值不生效，两处要同步
       XSL_PUSH_LOOKBACK: ${XSL_PUSH_LOOKBACK:-6}
     ports: ["127.0.0.1:8040:8040"]
     # 依赖 kafka-init「成功退出」而不只是 kafka「健康」：topic 不存在时 spring-kafka 容器
-    # 启动即抛 ConfigException 并 crash-loop（Docker 重启后必现，本机实测 consumer Restarting）。
-    # 一次性容器用 service_completed_successfully 表达，正好也把 --wait 的语义对齐成"已完成"。
+    # 启动即抛 ConfigException 并 crash-loop。一次性容器用 service_completed_successfully 表达，
+    # 正好也把 --wait 的语义对齐成"已完成"。
     # 依赖里没有 mock：外部宣发平台挂了不该拖住事件消费者（回传是尽力而为的投递，
-    # 下一轮同内容算出同一个 batch_id 重投即可，见 DESIGN 6.3-3）。
+    # 下一轮同内容算出同一个 batch_id 重投即可）。
     depends_on:
       kafka: {condition: service_healthy}
       kafka-init: {condition: service_completed_successfully}
@@ -276,9 +273,8 @@ services:
     healthcheck:
       <<: *http-health
 
-  # mock 宣发平台（M3-03 起从占位目录变成真模块）。身份是"外部系统"：
-  # 不挂 nginx 对外路由、不经网关、独立库 xsl_mock，只从 compose 内网接收归因回传；
-  # 宿主 8050 是给验收/对账脚本取数用的。
+  # mock 宣发平台的身份是"外部系统"：不挂 nginx 对外路由、不经网关、独立库 xsl_mock，
+  # 只从 compose 内网接收归因回传；宿主 8050 是给验收/对账脚本取数用的。
   mock:
     image: xsl/mock:dev
     mem_limit: 256m
@@ -297,25 +293,26 @@ services:
   nginx:
     image: nginx:1.27-alpine
     restart: unless-stopped
-    # 8081 = 主办方看板的静态站 + 同源反代（M3-06，conf.d/40-console.conf）。
+    # 8081 = 主办方看板的静态站 + 同源反代（conf.d/40-console.conf）。
     # 不并到 80：80 上 xy*.test 的 / 已经是数据面的裸短码入口，看板抢不到那个前缀。
-    # 全站唯一对外入口：80/443（短码）与 8081（看板）保持 0.0.0.0，其余端口一律只绑 127.0.0.1（M5-04）。
-    # 绑回环不是摆设：这台机器上跑着用户的其他容器与本机服务，而 3307/6380/9094/8123/9000/8030/8040/8050/8110
+    #
+    # 全站唯一对外入口是这里的 80/443（短码）与 8081（看板），其余端口一律只绑 127.0.0.1：
+    # 这台机器上跑着用户的其他容器与本机服务，而 3307/6380/9094/8123/9000/8030/8040/8050/8110
     # 每一个都是"能读全部数据或能写管理面"的入口。
     ports: ["80:80", "443:443", "8081:8081"]
     volumes:
       - ./nginx/nginx.conf:/etc/nginx/nginx.conf:ro
       - ./nginx/conf.d:/etc/nginx/conf.d:ro
-      # mock 购票页的静态件与本地自签证书（M2-34）。tls/ 不入库，由 `make tls` 生成 ——
+      # mock 购票页的静态件与本地自签证书。tls/ 不入库，由 `make tls` 生成——
       # 目录不存在时 Docker 会替我们建一个空目录，nginx 就以 "cannot load certificate" 起不来，
-      # 所以 Makefile 的 up 目标把 tls 做成前置依赖，而不是让人去读这段报错。
+      # 所以 Makefile 的 up 目标把 tls 做成前置依赖。
       - ./nginx/html:/etc/nginx/html:ro
       - ./tls:/etc/nginx/tls:ro
-      # 看板构建产物（dist/ 不入库，`make web` 现场生成）。这里空目录的后果比 tls 温和——
-      # nginx 照样起得来，只是所有路径都 404，看起来像"前端坏了"；所以 up 也把它做成前置检查。
+      # 看板构建产物（dist/ 不入库，`make web` 现场生成）。空目录时 nginx 照样起得来，
+      # 只是所有路径都 404，看起来像"前端坏了"；所以 up 也把它做成前置检查。
       - ../../sl-console-web/dist:/etc/nginx/console:ro
-    # service_started 而非 healthy：nginx 只在启动时解析 upstream 容器名，
-    # 要求「已创建」即可；若配 healthy，则验收中 kill 掉 jump-1 后 nginx 无法重启。
+    # service_started 而非 healthy：nginx 只在启动时解析 upstream 容器名，要求「已创建」即可；
+    # 若配 healthy，则验收中 kill 掉 jump-1 后 nginx 无法重启。
     depends_on:
       gateway: {condition: service_started}
       admin: {condition: service_started}
@@ -328,7 +325,7 @@ services:
       timeout: 3s
       retries: 5
 
-  # ---- 可选：--profile observability（DESIGN 8.5，单机告警用 cron 查 PromQL 等价实现）----
+  # ---- 可选：--profile observability（单机告警用 cron 查 PromQL 等价实现）----
   prometheus:
     image: prom/prometheus:v2.54.1
     restart: unless-stopped
@@ -345,8 +342,8 @@ services:
     environment:
       GF_SECURITY_ADMIN_PASSWORD: ${GRAFANA_PASSWORD:?缺少 GRAFANA_PASSWORD，见 deploy/compose/.env.example}
 
-  # ---- 可选：--profile redis-ha（主从复制 + Sentinel 故障转移语义演示，M2 后启用）----
-  # 1 主 2 从 + 3 Sentinel，全部同宿主机，仅演示语义（DESIGN 3.3 诚实口径），暂为占位。
+  # ---- 可选：--profile redis-ha（主从复制 + Sentinel 故障转移语义演示，当前是占位）----
+  # 1 主 2 从 + 3 Sentinel 全在同一宿主机，只演示语义，不提供跨机容错。
 
 volumes:
   mysql-data:

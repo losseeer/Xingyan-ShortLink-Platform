@@ -19,17 +19,16 @@ import static org.junit.jupiter.api.Assertions.assertSame;
 import static org.junit.jupiter.api.Assumptions.assumeTrue;
 
 /**
- * 特征表快照源（M4-05，DESIGN 6.2）。活体：本机 xsl_base 不可达或缺口令则跳过。
+ * 特征表快照源的活体验收：本机 xsl_base 不可达或缺口令则跳过。
  *
- * <p>这一格的全部风险都在"改了没生效"这一类，而它在接口上不出声：
- * ① 加一个 token 后<b>不重启</b>就要能判出来（否则这一格等于没做，"月度更新"还是要发版）；
- * ② 版本必须跟着变（否则 {@code feature_version} 只是装饰，事后查不到"这批点击是哪版特征判的"）；
- * ③ 认不出的 key 要跳过并计数，而不是让整份表作废；
- * ④ 某一边空了要<b>沿用上一份</b>——半张表比旧表糟，"设备全都判不出来"在看板上没有痕迹。
+ * <p>这一层的风险全在"改了没生效"，而接口不会出声：
+ * ① 加一个 token 后不重启也要能判出来，否则月度更新仍要发版；
+ * ② 版本必须跟着表变，否则 feature_version 事后查不到这批点击是哪版特征判的；
+ * ③ 认不出的 key 要跳过并计数，不能让整份表作废；
+ * ④ 某一边空了要沿用上一份，宁可旧不可半张。
  *
- * <p>测试会短暂改动 {@code xsl_base.ua_feature}（加一段 token、删掉一个维度）。此时部署中的 jump
- * 实例也可能读到：①③ 与它们的行为一致（本来就是同一段代码），④ 让它们沿用旧表——
- * 这正是这条断言要证明的事，所以不会造成误判。每个用例都在 {@code finally} 里把种子放回。
+ * <p>测试会短暂改动 xsl_base.ua_feature（加一段 token、删掉一个维度），部署中的 jump 实例也可能读到：
+ * ①③ 与它的行为一致，④ 让它沿用旧表。每个用例都在 finally 里把种子放回。
  */
 class UaFeatureSourceLiveTest {
 
@@ -75,7 +74,7 @@ class UaFeatureSourceLiveTest {
                 + " WHERE table_schema='xsl_base' AND table_name='ua_feature'", Integer.class);
         assumeTrue(n != null && n == 1, "ua_feature 还没建（先 make db-init）");
         registry = new SimpleMeterRegistry();
-        // 初值是"yml 那份"：一张最小但合法的表，用来证明"读库成功之前也能判"
+        // 初值取自 yml 那份：一张最小但合法的表，用来证明读库成功之前也能判
         UaClassifier fromYml = new UaClassifier(
                 List.of(new UaFeature("wechat", List.of("micromessenger"))),
                 List.of(new UaFeature("android", List.of("android"))));

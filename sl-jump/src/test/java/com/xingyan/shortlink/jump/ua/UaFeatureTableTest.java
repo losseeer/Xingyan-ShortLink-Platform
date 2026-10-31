@@ -18,12 +18,12 @@ import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertSame;
 
 /**
- * M2-32 的验收主体：<b>真实 UA 样本重放</b>，而且跑的是 {@code application.yml} 里那份
- * shipped 特征表——不是测试自带的表。否则"单测全绿"和"线上认不出微信"可以同时成立。
+ * 验收主体是真实 UA 样本重放，跑的是 application.yml 里那份 shipped 特征表，不是测试自带的表；
+ * 否则"单测全绿"和"线上认不出微信"可以同时成立。
  *
  * <p>样本都是线上见过的形态（微信 iOS/安卓/PC、抖音、手机 QQ、QQ 浏览器、微博、支付宝、
- * 裸浏览器、curl、爬虫、鸿蒙）。鸿蒙那条<b>判不出设备大类</b>，这是自维护表的已知覆盖代价，
- * 写在 DESIGN 6.2 里并用断言钉住——避免以后被当成"已支持"。
+ * 裸浏览器、curl、爬虫、鸿蒙）。鸿蒙那条判不出设备大类，这是自维护表的已知覆盖代价，用断言钉住，
+ * 避免以后被当成已支持。
  */
 class UaFeatureTableTest {
 
@@ -115,7 +115,7 @@ class UaFeatureTableTest {
 
     @Test
     void tableKeysMatchTheEventVocabulary() {
-        // click_event.device_type 与 route 条件值取的就是这些 key（DESIGN 4.2 的词汇表约束）
+        // 词表同源：click_event.device_type 与 route 条件值取的都是这些 key
         List<String> containerKeys = new ArrayList<>();
         shippedRaw("containers").forEach(f -> containerKeys.add(f.key()));
         assertEquals(List.of("wechat", "douyin", "qq", "weibo", "alipay"), containerKeys);
@@ -154,7 +154,7 @@ class UaFeatureTableTest {
     }
 
 
-    /** M4-02：指纹是 feature_version 的全部内容，所以它必须**稳定**（同表同值）且**敏感**（改一个 token 就变）。*/
+    /** 指纹是 feature_version 的全部内容，所以它必须稳定（同表同值）且敏感（改一个 token 就变）。*/
     @Test
     void fingerprintIsStableAndSensitiveToTheTable() {
         UaClassifier a = new UaClassifier(shippedRaw("containers"), shippedRaw("devices"));

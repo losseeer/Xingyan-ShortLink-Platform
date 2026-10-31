@@ -18,11 +18,10 @@ spring:
 
 xsl:
   mock:
-    # 接收端只认这一把 key；它同时就是 HMAC 的 secret（DESIGN 9.4：本期 key 即 secret，
-    # key/secret 分离与轮换仍是欠着的那格）。它只能往 mock 自己的台账表里写聚合值，
-    # 摸不到任何业务数据，所以属"设计内的演示密钥"同一类，不是环境凭据。
+    # 接收端只认这一把 key，它同时就是 HMAC 的 secret（key/secret 分离与轮换还没做）。
+    # 它只能往 mock 自己的台账表写聚合值，摸不到任何业务数据，所以属"设计内的演示密钥"，不是环境凭据。
     api-key: ${XSL_MOCK_PUSH_KEY:xy-key-push-mock-001}
-    # 这把 key 代表的租户——信封里的 tenant_id 必须等于它，否则 403（DESIGN 7.3 ①）
+    # 这把 key 代表的租户：信封里的 tenant_id 必须等于它，否则 403
     tenant-id: ${XSL_MOCK_TENANT:1001}
 
 management:

@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# M1-12 一键演示（DEVELOPMENT_PLAN M1-12 验收列）：从零走完真实链路并打印每一环的证据。
+# M1-12 一键演示：从零走完真实链路并打印每一环的证据。
 #   ① nginx :80 ──/api/v1/links──> sl-gateway（HMAC 鉴权）──> sl-admin ──> MySQL 分片 + Redis 缓存
 #   ② nginx :80 ──/{code}、/s/{code}──> upstream xsl_jump（jump-1/jump-2 轮询）──> 302 + 归因参数
 #   ③ jump ──> Kafka shortlink-click ──> sl-consumer ──> ClickHouse ──> /api/v1/stats/links/{code}
@@ -11,7 +11,7 @@ set -uo pipefail
 source "$(dirname "$0")/lib-devenv.sh"
 NGINX_IP="${NGINX_IP:-127.0.0.1}"
 NGINX_PORT="${NGINX_PORT:-80}"
-API_KEY="${API_KEY:-xy-key-alice-001}"   # M1 口径：api_key 同时是 HMAC 共享密钥（DESIGN 9.4 的 key/secret 分离留 M2）
+API_KEY="${API_KEY:-xy-key-alice-001}"   # api_key 同时充当 HMAC 共享密钥
 CLICKS_PER_DOMAIN="${CLICKS_PER_DOMAIN:-3}"
 STATS_WAIT_SECS="${STATS_WAIT_SECS:-60}"
 
@@ -44,7 +44,7 @@ done
 $COMPOSE exec -T redis redis-cli HSET sl:tenant:api "$API_KEY" 1001 \
   xy-key-bob-002 1002 xy-key-carol-003 1003 >/dev/null
 bash "$LIB_DIR/init-ch-user.sh" >/dev/null || { echo "ClickHouse 账号初始化失败"; exit 1; }
-# ClickHouse 表结构也要重放：initdb 只在新卷跑过，老卷的列（如 M3-01 的 click_id）靠这里补上
+# ClickHouse 表结构也要重放：initdb 只在新卷跑过，老卷缺的列靠这里补上
 for f in "$REPO_ROOT"/deploy/compose/init/clickhouse/*.sql; do
   $COMPOSE exec -T clickhouse clickhouse-client --multiquery < "$f" \
     || { echo "ClickHouse schema 重放失败：$f"; exit 1; }
@@ -88,7 +88,7 @@ echo "OK code=$CODE"
 echo "   API 返回 short_url = $SHORT_URL（生产口径 https；本机 nginx 只监听 $NGINX_PORT，演示点击走 http 等价地址）"
 echo "   本机可点地址 = $(host_url xy1.test)/$CODE"
 
-# 未登记域名对照：证明入口按 server_name 准入（DESIGN 9.5 域名治理）
+# 未登记域名对照：证明入口按 server_name 准入
 echo "   未登记 Host evil.test → $(curl -s -m 3 -o /dev/null -w '%{http_code}' --resolve "evil.test:$NGINX_PORT:$NGINX_IP" "http://evil.test/$CODE")（444=nginx 直接掐断，curl 记 000）"
 
 # ================= 4. 三域点击（跨域通用 + 双实例承载） =================
@@ -100,17 +100,17 @@ for host in xy1.test xy2.test xy3.test; do
     echo "   $host -> $OUT"
   done
 done
-# /s/ 前缀与裸 code 同义（DESIGN 7.1）
+# /s/ 前缀与裸 code 同义
 echo "   /s/ 形态 $(entry) -> $(curl -s -o /dev/null -w '%{http_code} %{redirect_url}' $(resolve xy1.test) "$(host_url xy1.test)/s/$CODE")"
-# 上一条是第 EXPECT+1 击，统计口径按实际发出的请求数计
+# 之后每额外发出一击都要同步加到 EXPECT（统计口径 = 实际发出的请求数）
 EXPECT=$(( EXPECT + 1 ))
 
-# ================= 4b. 302 的终点：mock 购票页（M2-34）=================
+# ================= 4b. 302 的终点：mock 购票页 =================
 step "4b. 跟着 302 走到底：mock 购票页能不能打开"
 LAST_LOC=$(curl -s -o /dev/null -w '%{redirect_url}' $(resolve xy1.test) "$(host_url xy1.test)/s/$CODE?utm_source=douyin")
 FINAL=$(curl -sk -m 5 -o /tmp/demo-mock-body -w '%{http_code}' \
   --resolve "mock.ticketsales.test:443:$NGINX_IP" "$LAST_LOC")
-EXPECT=$(( EXPECT + 1 ))   # 上面这一击同样进事件流，统计口径继续 +1
+EXPECT=$(( EXPECT + 1 ))
 echo "   Location = $LAST_LOC"
 echo "   终点状态 = $FINAL；页面含归因参数表 = $(grep -c '归因参数（本次点击）' /tmp/demo-mock-body) 处"
 [[ "$FINAL" == "200" ]] || {

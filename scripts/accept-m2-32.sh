@@ -1,12 +1,11 @@
 #!/usr/bin/env bash
 # M2-32 验收（UA/容器特征引擎的端到端证据）：
-#   A. 13 条真实 UA 经 nginx 打进跳转，逐条在 ClickHouse 明细里对上 (device_type, os)
-#   B. 空 UA / 工具类 UA 落 unknown，而不是空串（"没带 UA"与"带了但认不出"必须分得开）
-#   C. 词汇表贯通到聚合层：click_stat_minute 的 wx_pv / douyin_pv / browser_pv 按同一套 key 命中
-#      （MV 里的字面量是 'wechat'/'douyin'，所以特征表 key 与它不一致时这里会静默变 0——本段就是防这个）
-# 前置：make images && make up（jump 为含 M2-32 分类器的镜像）。
-# 口径：断言走 nginx :80 真实入口（与 accept-m2-13 一致）；样本每对的 (容器,设备) 唯一，
-#       这样"逐条 count==1"就同时证明了分类正确与不重复入库。
+#   A. 真实 UA 经 nginx 打进跳转，逐条在 ClickHouse 明细里对上 (device_type, os)
+#   B. 空 UA / 工具类 UA 落 unknown 而不是空串（"没带 UA"与"带了但认不出"要分得开）
+#   C. 词汇表贯通到聚合层：click_stat_minute 的 wx_pv / douyin_pv / browser_pv 按同一套 key 命中；
+#      MV 里的字面量是 'wechat'/'douyin'，特征表 key 与它不一致时这里会静默变 0。
+# 前置：make images && make up（jump 为含本分类器的镜像）。
+# 口径：断言走 nginx :80 真实入口；每个 (容器,设备) 组合唯一，逐条 count==1 同时证明分类正确与不重复入库。
 set -uo pipefail
 source "$(dirname "$0")/lib-devenv.sh"   # 口令从 deploy/compose/.env 注入，脚本里不写明文
 
@@ -45,8 +44,8 @@ SAMPLES=(
 
 create_link() {
   local body resp
-  # rate_limit_per_minute 给到 10 万：本脚本要在同一分钟内对同一 code 打十几击，
-  # 不给这个字段就会从第 61 击起变 429（这里测的是分类不是频控）。
+  # rate_limit_per_minute 要给足：本脚本在同一分钟内对同一 code 连打多击，
+  # 不设这个字段就会有不少点击变成 429（这里测的是分类不是频控）。
   body=$(printf '{"origin_url":"https://mock.ticketsales.test/m232?seat=A","channel_id":"c-m232","campaign_id":"%s","promoter_id":"pr-1","redirect_type":1,"rate_limit_per_minute":100000}' "$CAMPAIGN")
   resp=$(curl -s -X POST "$ADMIN/api/v1/links" -H 'Content-Type: application/json' \
     -H "X-Tenant-Id: $TENANT" -H "Idempotency-Key: m232-$RUN" -d "$body")
@@ -56,7 +55,7 @@ create_link() {
   echo "$code"
 }
 
-wait_for_events() { # wait_for_events <code> <期望行数> → 实际行数（最多等 40s，事件链是异步的）
+wait_for_events() { # wait_for_events <code> <期望行数> → 实际行数（事件链异步，等待有上限）
   local code=$1 want=$2 got=0 i
   for i in $(seq 1 40); do
     got=$(ch "SELECT count() FROM xsl.click_event WHERE short_code='$code'")
@@ -94,7 +93,7 @@ ch "SELECT 1" >/dev/null || { echo "ClickHouse 不可达，先 make up"; exit 1;
 CODE=$(create_link); CODES+=("$CODE")
 note "fixture code=$CODE campaign=$CAMPAIGN，样本 ${#SAMPLES[@]} 条"
 
-# ── A. 逐条 UA 重放 → 明细里对上 (device_type, os)
+# ── A. 逐条 UA 重放
 statuses=""
 for row in "${SAMPLES[@]}"; do
   IFS='|' read -r name want_container want_os ua <<<"$row"
@@ -102,7 +101,7 @@ for row in "${SAMPLES[@]}"; do
     -w '%{http_code}' "http://xy1.test:$PORT/s/$CODE")
   statuses+="$st "
 done
-# 频控已给到 10 万/分钟，这里全部应当是 302（若出现 429/404 说明测的不是分类而是别的东西）
+# 频控已放宽，这里全部应当是 302（出现 429/404 说明干扰因素在别处）
 N302=$(echo "$statuses" | tr ' ' '\n' | grep -c '^302$')
 check "all-requests-302" "${#SAMPLES[@]}" "$N302"
 
@@ -115,17 +114,17 @@ for row in "${SAMPLES[@]}"; do
   check "ua-$name" 1 "$n"
 done
 
-# ── B. 空 UA 与"认不出"都不留空串
+# ── B. 空 UA 与认不出的 UA
 EMPTY=$(ch "SELECT count() FROM xsl.click_event WHERE short_code='$CODE' AND (device_type='' OR os='')")
 check "no-empty-device-type-or-os" 0 "$EMPTY"
-# 真·空 UA（curl -H 'User-Agent;' 发一个空值头）也要落 unknown
+# 空值 UA 头（curl -H 'User-Agent;'）也要落 unknown
 curl -s -o /dev/null -m 10 --resolve "xy1.test:$PORT:$IP" -H 'User-Agent;' "http://xy1.test:$PORT/s/$CODE"
 BLANK_GOT=$(wait_for_events "$CODE" "$(( ${#SAMPLES[@]} + 1 ))")
 check "blank-ua-landed" "$(( ${#SAMPLES[@]} + 1 ))" "$BLANK_GOT"
 check "blank-ua-is-unknown-not-empty" 1 \
   "$(ch "SELECT count() FROM xsl.click_event WHERE short_code='$CODE' AND device_type='unknown' AND os='unknown' AND user_agent=''")"
 
-# ── C. 词汇表贯通到聚合层（MV 的字面量与特征表 key 同一个字符串才成立）
+# ── C. 词汇表贯通到聚合层
 STATS=$(ch "SELECT sum(wx_pv), sum(douyin_pv), sum(browser_pv), sum(pv) FROM xsl.click_stat_minute WHERE campaign_id='$CAMPAIGN' FORMAT TSV" | tr '\t' ' ')
 check "stat-minute-vocabulary" "3 2 9 14" "$STATS"
 

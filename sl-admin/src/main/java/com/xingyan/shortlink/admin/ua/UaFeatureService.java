@@ -139,7 +139,7 @@ public class UaFeatureService {
             if (!known) {
                 throw DictStore.invalid(dim + " 的 key '" + f.key() + "' 不在词汇表里。可用值："
                         + vocabulary(dim)
-                        + "。新增一个类别要同时动枚举与 route 条件值/统计取值三处（DESIGN 6.2），不是从这里加一行");
+                        + "。新增一个类别要同时动枚举与 route 条件值/统计取值三处，不是从这里加一行");
             }
             if (!seenKey.add(dim + ':' + key)) {
                 throw DictStore.invalid(dim + " 的 key '" + key + "' 出现两次：同一个类别两份 token 时，谁先命中没人说得清（请并成一行）");

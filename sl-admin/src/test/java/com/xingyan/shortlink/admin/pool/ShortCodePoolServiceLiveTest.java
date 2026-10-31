@@ -26,8 +26,8 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.junit.jupiter.api.Assumptions.assumeTrue;
 
 /**
- * M1-05 验收：短码池补池/租用/水位（DESIGN 5.1/4.3）。
- * 依赖本机 compose Redis(6380) 与 MySQL(3307)，不可达则整体跳过。隔离 ns=9999。
+ * 短码池补池/租用/水位的活体验收：依赖本机 compose Redis(6380) 与 MySQL(3307)，
+ * 不可达则 assumeTrue 整体跳过。测试隔离 ns=9999，每个用例先删该命名空间的池键与 DB 行。
  */
 class ShortCodePoolServiceLiveTest {
 

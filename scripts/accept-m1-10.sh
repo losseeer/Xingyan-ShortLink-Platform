@@ -1,8 +1,8 @@
 #!/usr/bin/env bash
-# M1-10 验收（DEVELOPMENT_PLAN 验收列）：
-#   A. curl --resolve 三个域同一 code 得同一 302（跨域通用首证，DESIGN 10.2）
-#   B. nginx upstream 轮询两个 jump 实例（access log 实测分布）
-#   C. 滚动重启：重启其中一个 jump 实例期间持续打流，0×5xx（DESIGN 3.3 卖点实测 #1）
+# M1-10 验收：
+#   A. curl --resolve 三个域同一 code 得同一 302（跨域通用）
+#   B. nginx upstream 轮询两个 jump 实例（access log 里的分布）
+#   C. 滚动重启：重启其中一个 jump 实例期间持续打流，0×5xx
 #   D. 被摘实例回轮询；管理面（gateway+admin）整体宕机不影响存量跳转（数据面独立）
 #   E. 未登记 Host 掐断；/stats 读侧经 nginx 命中 consumer
 # 前置：scripts/build-images.sh 已出镜像且 docker compose up -d 已拉起。
@@ -35,8 +35,8 @@ $COMPOSE exec -T nginx nginx -t >/dev/null 2>&1 || { echo "nginx 配置未就绪
 curl -s -m 5 -o /dev/null "http://$IP:$PORT/healthz" || { echo "nginx :$PORT 不可达"; exit 1; }
 
 RUN=$(date +%s)
-# C 段要在滚动重启窗口里从同一来源 IP 打 5000+ 击，必须显式放宽频控阈值（M2-11 默认 60 次/分钟）；
-# 频控本身的可证伪性由 scripts/accept-m2-13.sh 负责，不在本脚本里顺带测。
+# C 段要在滚动重启窗口里从同一来源 IP 打大量点击，必须显式放宽频控阈值；
+# 频控本身由 scripts/accept-m2-13.sh 验，不在本脚本里顺带测。
 BODY=$(cat <<JSON
 {"origin_url":"https://mock.ticketsales.test/m110?seat=A#p",
  "channel_id":"c-m110","campaign_id":"p-m110-$RUN","promoter_id":"pr-1","redirect_type":1,
@@ -75,9 +75,9 @@ note "分布（每实例命中次数）：$(echo "$DIST" | awk '{printf "%s=%s "
 check "B2 轮询近似均分（较少一侧 ≥20/60）" "yes" "$( [ "${MIN_HIT:-0}" -ge 20 ] && echo yes || echo no )"
 
 # ================= C. 滚动重启零中断 =================
-# 对其中一个实例做 docker restart（等价一次发布：停容器 → JVM 冷启动约 25s），期间 8 并发持续打流。
-# 期望：nginx 被动健康检查（max_fails=3/fail_timeout=5s）+ proxy_next_upstream 让客户端只看到 302，
-#       且存活实例的跳转计数在窗口内继续增长（证明流量真被接住了，不是「碰巧没失败」）。
+# 对其中一个实例做 docker restart（等价一次发布：停容器 → JVM 冷启动），期间多并发持续打流。
+# 期望：nginx 被动健康检查（max_fails/fail_timeout）+ proxy_next_upstream 让客户端只看到 302，
+#       且存活实例的跳转计数在窗口内继续增长（证明流量确实被接住，不是偶然没失败）。
 ctr() { # $1=宿主端口 $2=instance 标签
   curl -s -m 5 "http://127.0.0.1:$1/actuator/prometheus" \
     | awk -v i="$2" '$0 ~ "xsl_jump_requests_total\\{instance=\""i"\",outcome=\"found\"" {print $2}'
@@ -124,9 +124,9 @@ for _ in $(seq 40); do
     && [[ "$(curl -s -m 3 -o /dev/null -w '%{http_code}' "http://127.0.0.1:8110/actuator/health")" == "200" ]] && break
   sleep 2
 done
-# 管理面 downtime 期间 nginx 会把 gateway 上游判失败（fail_timeout=5s 冷却），且 stop/start 会让
-# Docker 重新分配容器 IP —— 控制面走 resolver+变量正是为此（无需 reload 自愈）。
-# 因此这里轮询而不是单发：等到 401 即证明「管理面重启后入口自动复位」。
+# 管理面停机期间 nginx 会把 gateway 上游判失败（有冷却时间），且 stop/start 会让 Docker 重新分配容器 IP
+# ——控制面走 resolver+变量正是为此（无需 reload 自愈）。
+# 因此这里轮询而不是单发：等到 401 即证明管理面重启后入口自动复位。
 API_CODE=""
 for _ in $(seq 15); do
   API_CODE=$(curl -s -o /dev/null -m 8 -w '%{http_code}' --resolve "xy1.test:$PORT:$IP" "http://xy1.test/api/v1/links/$CODE")
@@ -145,7 +145,7 @@ note "stats: $CNT"
 check "E3 restart:always 生效（restart 策略非 no）" "always" \
   "$(docker inspect -f '{{.HostConfig.RestartPolicy.Name}}' $J1)"
 
-# ---- 清理：一次跑会写入 ~10k 次点击事件与一条 fixture 链接，不删就是脏数据 ----
+# ---- 清理：一次跑会写入大量点击事件与一条 fixture 链接，不删就是脏数据 ----
 cleanup() {
   [[ -z "${CODE:-}" ]] && return 0
   for db in xsl_00 xsl_01; do

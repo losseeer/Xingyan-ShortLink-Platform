@@ -20,15 +20,15 @@ mysql_with "$OLD" "SELECT 1" >/dev/null 2>&1 \
   || { echo "旧口令登录失败：确认 XSL_MYSQL_PASSWORD_OLD 是否正确、mysql 容器是否在运行"; exit 1; }
 
 # 逐个改 root 账号：官方镜像至少有 root@localhost 与 root@% 两条，漏一条就有一半连接路径失败。
-# 必须在同一个会话里一次性改完——ALTER USER 立即生效，若分次连接，改完 localhost 后
-# 拿旧口令再连就已经进不来了（本机实测踩过：第二次连接报 1045）。
+# 必须在同一个会话里一次性改完：ALTER USER 立即生效，改完一个 host 再拿旧口令连，
+# 剩下的账号就已经进不去了。
 SQL=""
 for h in $(mysql_with "$OLD" "SELECT host FROM mysql.user WHERE user='root';"); do
   SQL="${SQL}ALTER USER 'root'@'$h' IDENTIFIED BY '$XSL_MYSQL_PASSWORD';"
   echo "   root@$h 待更新"
 done
 [[ -n "$SQL" ]] || { echo "mysql.user 里查不到 root 账号，异常中止"; exit 1; }
-mysql_with "$OLD" "$SQL" || { echo "ALTER USER 失败"; exit 1; }   # ALTER 即时生效，无需 FLUSH
+mysql_with "$OLD" "$SQL" || { echo "ALTER USER 失败"; exit 1; }   # 无需 FLUSH
 
 mysql_with "$XSL_MYSQL_PASSWORD" "SELECT 'rotate-ok'" >/dev/null \
   || { echo "新口令登录失败，轮换未生效"; exit 1; }

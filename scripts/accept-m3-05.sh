@@ -1,13 +1,13 @@
 #!/usr/bin/env bash
-# M3-08 验收（看板三页与只读统计接口，DESIGN 6.4/7.1/7.2/第十章）：
-#   A. 铺一批**形状已知**的真点击：两条不同渠道的链接（一条用真实微信 UA）+ 一条极低配额链接造出「被频控拦下」那一档
-#   B. 五条接口的每个字段与脚本**独立实现**的 ClickHouse 直查逐个相等（0 容差）——DESIGN 第十章那条出口标准
+# M3-08 验收（看板三页与只读统计接口）：
+#   A. 铺一批形状已知的真点击：两条不同渠道的链接（一条用真实微信 UA）+ 一条极低配额链接造出「被频控拦下」那一档
+#   B. 五条接口的每个字段与脚本独立实现的 ClickHouse 直查逐个相等（0 容差）
 #   C. 边界与负向：>8 天窗口 / from>to / 粒度不认识 / 租户非数字 / 短码带引号 / 空窗口 / limit 越界 / 跨租户看不见
-#   D. 页面能拿到的东西：同源路径、静态件与缓存头、以及**每条接口的字段形状**（借错接口那类失败的网兜）
+#   D. 页面能拿到的东西：同源路径、静态件与缓存头、以及每条接口的字段形状
 #   E. 取数代价与指标：24h 档的耗时上限、histogram 桶真的暴露了、每条接口都被计过数
 # 前置：make up（含 nginx 8081 那条 server）+ make web（dist 必须已构建，D 段要读它）。
 # 纪律：断言先取值再 check，不写三层嵌套引号（macOS bash 3.2）；不要给这个脚本接管道（SIGPIPE 会打断收尾）。
-# 刻意不动任何部署开关：看板是纯读侧，这一轮不需要像 m3-02/03/04 那样翻 consumer 的环境变量。
+# 刻意不动任何部署开关：看板是纯读侧，不需要翻 consumer 的环境变量。
 set -uo pipefail
 source "$(dirname "$0")/lib-devenv.sh"
 
@@ -61,8 +61,8 @@ create_link() { # create_link <channel> <campaign> <rate_limit> <ua-标签>
 }
 UA_WECHAT='Mozilla/5.0 (iPhone; CPU iPhone OS 16_6 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Mobile/15E148 MicroMessenger/8.0.42'
 click() { # click <code> <次数> [ua]
-  # 两个分支写死而不是拼数组：bash 3.2 在 `set -u` 下展开空数组会直接报 unbound variable
-  #（第一版把空 UA 当成空字符串参数喂给 curl，等于那条链接一次都没点——症状是"明细里查不到"）
+  # 两个分支写死而不是拼数组：bash 3.2 在 `set -u` 下展开空数组会直接报 unbound variable；
+  # 把空 UA 当成空字符串参数喂给 curl，等于那条链接一次都没点，症状是"明细里查不到"。
   local i=0
   while [[ $i -lt "$2" ]]; do
     if [[ -n "${3:-}" ]]; then
@@ -130,16 +130,16 @@ click "$L3" "$N_LIMIT"
 W1=$(landed_wait "$L1" "$N_PASS"); truthy "A-land-l1" "$( [[ "$W1" -lt 80 ]] && echo 1 || echo 0 )" "$L1 的 $N_PASS 击在 ${W1}s 内落进明细"
 W2=$(landed_wait "$L2" "$N_SECOND"); truthy "A-land-l2" "$( [[ "$W2" -lt 80 ]] && echo 1 || echo 0 )" "$L2 的 $N_SECOND 击落库"
 W3=$(landed_wait "$L3" "$N_LIMIT"); truthy "A-land-l3" "$( [[ "$W3" -lt 80 ]] && echo 1 || echo 0 )" "$L3 的 $N_LIMIT 击（含被拦的）也全部落库"
-# 被频控拦下的点击：跳转侧返回 429，但事件仍要进明细（DESIGN 5.3），这一档就是 blocked_pv 的来源
-# blocked 的判据是**位**不是分（DESIGN 6.4 于 M4-01 重定、M4-07 落到代码）：risk_score 一旦有第二种来源，
-# ">= 25"就不再等于"被频控拦下"。这里读 bit0，与服务的实现各写一遍——两边引用同一条式子就测不出公式错。
+# 被频控拦下的点击：跳转侧返回 429，但事件仍要进明细，这一档就是 blocked_pv 的来源
+# blocked 的判据是位不是分：risk_score 一旦有第二种来源，">= 25"就不再等于"被频控拦下"。
+# 这里读 bit0，与服务的实现各写一遍——两边引用同一条式子就测不出公式错。
 R429=$(CHQ "SELECT count() FROM xsl.click_event FINAL WHERE short_code='$L3' AND bitAnd(risk_flags, 1) = 1")
 check "A-blocked-landed" 3 "$R429"
 RVALID=$(CHQ "SELECT count() FROM xsl.click_event FINAL WHERE short_code='$L3' AND bitAnd(risk_flags, 1) = 0")
 check "A-passed-in-limited-link" 5 "$RVALID"
 # 窗口在所有点击都落库之后才定，并往后推一分钟：此后不该再有新行进这个区间，比对才是确定性的
-# 这里的时钟必须是**点击侧墙上时钟**（应用容器 Asia/Shanghai），不是 CH 的 now()——
-# CH 会话时区是 UTC，拿它算窗口会整体往前偏 8 小时，读回来永远是 0 行（本轮第一轮就是这么红的）。
+# 这里的时钟必须是点击侧墙上时钟（应用容器 Asia/Shanghai），不是 CH 的 now()——
+# CH 会话时区是 UTC，拿它算窗口会整体往前偏 8 小时，读回来永远是 0 行。
 FROM=$(TZ=Asia/Shanghai date -v-30M '+%Y-%m-%dT%H:%M:%S')
 TO=$(TZ=Asia/Shanghai date -v+1M '+%Y-%m-%dT%H:%M:%S')
 note "窗口 [$FROM, $TO)（左闭右开，点击侧墙上时钟）——先点完再定窗口，否则两侧对不上是窗口在动"
@@ -328,8 +328,8 @@ truthy "D-index-no-store" "$( [[ "$IHEAD" == *"no-store"* ]] && echo 1 || echo 0
 DEEP=$(curl -s -m 8 -o /dev/null -w '%{http_code}' "${RESOLVE[@]}" "$ORIGIN/#/funnel")
 check "D-spa-fallback-200" "200" "$DEEP"
 # 形状契约：页面绑定的字段路径必须真的在响应里。
-# 这一条就是为 M3-07 那次"页面借了一条没有 series 的接口"补的网——接口 200、单测全绿，
-# 只有页面给出一个假事实；形状在这里钉住，借错接口就会红。
+# 接口 200、单测全绿，但页面借了一条没有 series 的接口时只会给出一个假事实；
+# 形状在这里钉住，借错接口就报 FAIL。
 W="from=$FROM&to=$TO&granularity=minute"
 SH1=$(api "/links/$L1" "$W" | jq -r '.data | (has("click_count") and (.totals | has("blocked_pv") and has("bot_pv")) and ((.series | length) == 0 or (.series[0] | has("bucket"))))')
 check "D-shape-links-fields" "true" "$SH1"
@@ -362,7 +362,7 @@ done
 BADC=$(printf '%s' "$METRICS" | awk '$1 ~ /^xsl_stats_query_total/ && index($1,"result=\"bad_request\"")>0 {print $2; exit}')
 truthy "E-metric-sees-bad-request" "$( [[ "$(printf '%s' "${BADC:-0}" | awk '{print ($1>0)?1:0}')" == "1" ]] && echo 1 || echo 0 )" "C 段的坏输入被计成 bad_request（${BADC:-0}）——CH 挂了不该长得像没人访问"
 # 用 awk 数行，不用 `grep -q`：-q 命中就立刻退出，printf 那边收到 SIGPIPE ⇒ 在 `set -o pipefail` 下
-# 整条管道是非 0，于是"明明有 966 行桶"被判成失败（本轮第一轮就红在这里）
+# 整条管道是非 0，于是"明明有一堆桶"被判成失败
 HB=$(printf '%s' "$METRICS" | awk '$1 ~ /^xsl_stats_seconds_bucket/ {n++} END{print n+0}')
 truthy "E-histogram-buckets-exposed" "$( [[ "$HB" -gt 0 ]] && echo 1 || echo 0 )" "histogram 桶 ${HB} 行，P95 有得算"
 

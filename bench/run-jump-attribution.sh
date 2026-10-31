@@ -1,7 +1,6 @@
 #!/usr/bin/env bash
 # M2-00 归因：负载进行中逐容器采 CPU，回答"数据面被谁拖慢"。
-# 结束后采是空的（docker stats 只反映瞬时），所以必须在负载中间隔采样——
-# M1-11 的报告里那行 "jump CPU 0.07%" 就是结束后采的，指认不了任何瓶颈。
+# docker stats 只反映瞬时值，结束后采到的是空载，必须在负载中间隔采样。
 source "$(dirname "$0")/lib-bench.sh"
 
 CONNS=${ATTR_CONNS:-64}

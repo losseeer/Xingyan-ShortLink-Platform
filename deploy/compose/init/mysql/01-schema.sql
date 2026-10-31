@@ -1,6 +1,6 @@
--- Xingyan ShortLink Platform — 数据面/管理面表结构（DESIGN 4.1 / 4.2，M1-02）
+-- Xingyan ShortLink Platform — 数据面/管理面表结构。
 -- 幂等：全部 IF NOT EXISTS，可对已灌数据的实例重复执行。
--- 分片演示：xsl_00 / xsl_01 结构完全一致，ShardingSphere 按分片键哈希路由（4.1）；
+-- 分片演示：xsl_00 / xsl_01 结构完全一致，ShardingSphere 按分片键哈希路由；
 --          不分片的字典表（租户、域名池）落 xsl_base。
 -- 全新环境由 docker-entrypoint-initdb.d 自动执行；已有数据卷用 `make db-init` 补建。
 
@@ -143,7 +143,7 @@ CREATE TABLE IF NOT EXISTS xsl_base.domain_pool (
   PRIMARY KEY (domain)
 ) ENGINE=InnoDB;
 
--- ─── 幂等补列（M2 起）───
+-- ─── 幂等补列 ───
 -- 上面的 CREATE TABLE IF NOT EXISTS 对"已灌数据的老卷"不会补列，而 MySQL 8 没有
 -- ADD COLUMN IF NOT EXISTS，所以逐列用 information_schema 守卫 + PREPARE。
 -- 新库：CREATE 已带列，这里全部跳过；老库：`make db-init` 重放本文件即补齐。
@@ -160,8 +160,8 @@ SET @sql := IF((SELECT COUNT(*) FROM information_schema.COLUMNS
   'ALTER TABLE xsl_01.short_link ADD COLUMN rate_limit_per_minute INT NULL AFTER access_limit', 'DO 0');
 PREPARE s FROM @sql; EXECUTE s; DEALLOCATE PREPARE s;
 
--- access_limit 扣减的 MySQL 快照（M2-12 / DESIGN 8.4）：列在 link_route 而不是 short_link——
--- 它按 short_code 分片，与 jump 自己的分片轴同轴，重建时 jump 用同一条路由就能读到；
+-- access_limit 扣减的 MySQL 快照：列放在 link_route 而不是 short_link——它按 short_code 分片，
+-- 与 jump 自己的分片轴同轴，重建时 jump 用同一条路由就能读到；
 -- 且刻意不做进 route_json：那是带 version 的缓存契约，每分钟一次的写会把 L1/L2 全部打穿。
 SET @sql := IF((SELECT COUNT(*) FROM information_schema.COLUMNS
                 WHERE TABLE_SCHEMA = 'xsl_00' AND TABLE_NAME = 'link_route'
@@ -175,7 +175,7 @@ SET @sql := IF((SELECT COUNT(*) FROM information_schema.COLUMNS
   'ALTER TABLE xsl_01.link_route ADD COLUMN access_used INT NOT NULL DEFAULT 0 AFTER version, ADD COLUMN access_used_at DATETIME NULL AFTER access_used', 'DO 0');
 PREPARE s FROM @sql; EXECUTE s; DEALLOCATE PREPARE s;
 
--- M2-31 规则双轨：app_scheme 需要 scheme + 降级目标两列，且 target_url 对 app_scheme 规则可为空
+-- 规则双轨：app_scheme 需要 scheme + 降级目标两列，且 target_url 对 app_scheme 规则可为空
 SET @sql := IF((SELECT COUNT(*) FROM information_schema.COLUMNS
                 WHERE TABLE_SCHEMA = 'xsl_00' AND TABLE_NAME = 'route_rule'
                   AND COLUMN_NAME = 'scheme_url') = 0,
@@ -188,7 +188,7 @@ SET @sql := IF((SELECT COUNT(*) FROM information_schema.COLUMNS
   'ALTER TABLE xsl_01.route_rule ADD COLUMN scheme_url VARCHAR(512) NULL AFTER target_url, ADD COLUMN fallback_url VARCHAR(2048) NULL AFTER scheme_url, MODIFY COLUMN target_url VARCHAR(2048) NULL', 'DO 0');
 PREPARE s FROM @sql; EXECUTE s; DEALLOCATE PREPARE s;
 
--- priority 唯一性下沉到库（校验器已挡一层，这层防的是"两个请求同时改同一码"）；route_rule 此前零引用，加索引无历史冲突
+-- priority 的唯一性下沉到库：校验器已挡一层，这层防的是"两个请求同时改同一码"
 SET @sql := IF((SELECT COUNT(*) FROM information_schema.STATISTICS
                 WHERE TABLE_SCHEMA = 'xsl_00' AND TABLE_NAME = 'route_rule' AND INDEX_NAME = 'uk_code_priority') = 0,
   'ALTER TABLE xsl_00.route_rule ADD UNIQUE KEY uk_code_priority (short_code, priority)', 'DO 0');

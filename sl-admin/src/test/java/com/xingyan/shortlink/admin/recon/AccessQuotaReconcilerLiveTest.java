@@ -23,9 +23,9 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.junit.jupiter.api.Assumptions.assumeTrue;
 
 /**
- * M2-12 对账任务的活体验收（compose MySQL @3307 / Redis @6380）：
- * Redis 权威剩余量要按 {@code used = access_limit − remain} 回写进 {@code link_route.access_used}，
- * 键不在时必须保留上一次快照（否则一次 flush 就把"少放"变成"超放"）。
+ * 配额对账任务的活体验收（compose MySQL @3307 / Redis @6380，不可达整体跳过）：
+ * Redis 权威剩余量要按 {@code used = access_limit − remain} 回写进 {@code link_route.access_used}；
+ * 键不在时必须保留上一次快照，否则一次 flush 就把用量归零，变成超放。
  */
 class AccessQuotaReconcilerLiveTest {
 

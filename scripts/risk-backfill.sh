@@ -1,15 +1,12 @@
 #!/usr/bin/env bash
 # M4-02：把历史行的 bit0（被频控拦下）回填进 risk_flags。
 #
-# 为什么不写在 deploy/compose/init/clickhouse/01-click-event.sql 里：ClickHouse 的 init SQL 没有条件判断，
-# 把 mutation 放进去等于每次 `make ch-schema` 都新起一条 mutation 记录（本机 48M 行的表上，
-# M4-00 实测一次全表 mutation 是 953–1879 ms 并重写 part）——幂等重放的文件里不该藏"每次都重写数据"的动作。
-# 所以 DDL 在 init SQL 里（ADD COLUMN IF NOT EXISTS 是真幂等），回填这条单独放这里，可重跑：
-# 第二次跑时"待回填"就是 0，语句根本不会发。
+# 为什么不写进 deploy/compose/init/clickhouse/01-click-event.sql：ClickHouse 的 init SQL 没有条件判断，
+# 放进去等于每次 make ch-schema 都新起一条 mutation 并重写 part；幂等重放的文件里不该藏重写数据的动作。
+# DDL 留在 init SQL（ADD COLUMN IF NOT EXISTS 是真幂等），回填单独放这里，可重跑：
+# 第二次跑时待回填为 0，语句根本不会发。
 #
-# 顺序要说清：M4-02…M4-06 期间 jump 写入的 risk_flags 仍是 0（评分层在 M4-04 才置位），
-# 看板也还在用旧口径 `risk_score >= 25`；bit0 第一次被读是 M4-07 换公式那一刻。
-# 所以这条回填必须赶在那之前跑完，且只针对评分层上线前的历史行。
+# 只针对评分层上线前的历史行，且要赶在读侧开始按 bit0 判定之前跑完。
 set -uo pipefail
 source "$(dirname "$0")/lib-devenv.sh"
 
@@ -45,5 +42,5 @@ if [[ "$NOW_PENDING" != "0" ]]; then
   echo "FAIL 还剩 $NOW_PENDING 行没补上（mutation 报成功但读回来不是）"
   exit 3
 fi
-# 读侧即时性也顺手验一条：M4-00 记下过"排队期间读到的就已是新值"，这里确认回填后立刻读得到
+# 末行计数顺带复查读侧即时性：mutation 完成后立刻能读到新值
 echo "RESULT risk-backfill pending=$PENDING before=$BEFORE after=$AFTER seconds=$(( $(date +%s) - T0 ))"

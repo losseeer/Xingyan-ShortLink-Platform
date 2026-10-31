@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
-# M4-08 反作弊层验收（M4 出口标准的落点）。样本形态来自 scripts/gen-risk-traffic.sh，
-# 判定由本脚本**独立再算一遍**——不复用 jump 的任何一行代码（两边共用一份实现时，比对了个寂寞）。
+# M4-08 反作弊层验收。样本形态来自 scripts/gen-risk-traffic.sh，
+# 判定由本脚本独立再算一遍——不复用 jump 的任何一行代码（两边共用一份实现就比不出东西）。
 #
 #   A. 逐击 0 容差：每一击落库的 risk_flags / risk_score / is_bot，都要等于"本脚本按库里当前的规则表 +
 #      脚本自己知道的事实（UA、Referer、来源 IP、收到的状态码）"算出来的那份
@@ -11,10 +11,10 @@
 #   D. 负向二组：打开 idc_cidr → idc 那一类 bit3 必须亮起；关掉 → 回去。再把 ua_headless 的分值调过阈值 →
 #      is_bot 必须跟着亮（阈值不动、只改表里的分）
 #   E. is_bot 阈值是配置项不在库里：XSL_RISK_IS_BOT_THRESHOLD=0 重建两台 jump → 必须全 bot；复原 40 → 又回去。
-#      这一格顺带证明 compose 那句透传不是装饰（不透传的话这个旋钮只在宿主机 java -jar 时才存在）
+#      这里同时证明 compose 那句透传不是装饰（不透传的话这个旋钮只在宿主机 java -jar 时才存在）
 #   F. 脏数据必须可数：raw SQL 各注入一行认不出的 rule_type / feature_key（绕开写侧校验，模拟手工改库），
-#      两台 jump 的 *_unusable_total 都要 +1 且判定不受影响，然后删掉——8.5 那条"每个指标名都要被读到过一次"在这里兑现
-#   G. 指标名单：8.5 写下的每一族都要被本脚本读到过一次
+#      两台 jump 的 *_unusable_total 都要 +1 且判定不受影响，然后删掉——"每个指标名都要被读到过一次"在这里兑现
+#   G. 指标名单：每一族指标都要被本脚本读到过一次
 #   H. 看板接口与宣发平台台账同一个数（stats 逐链接 + 一轮真实回传）
 #
 # 只跑其中几段：SECTIONS="A G" bash scripts/accept-m4-08.sh
@@ -77,8 +77,8 @@ json.dump({'rules':d['rules']},open('/tmp/m408-put.json','w'))" "$1" "$2" "${3:-
   read_rules
   verify_rule "$1" "$2" "${3:-}"
 }
-# verify_rule：改完立刻读回来核对。不核对的话，"扳手没扳动"会伪装成"产品判定错了"——
-# 这一格第一轮跑就是这样红了四条（GET 的信封被当裸数组读，PUT 一次都没发生）。
+# verify_rule：改完立刻读回来核对。不核对的话，"规则没真的写进库"会被读成"产品判定错了"
+# （GET 的信封被当裸数组读、PUT 一次都没发生，就属于这一类）。
 # 逻辑放在 helper 文件里而不是 $( python3 -c "多行…" )：bash 3.2 解析这种嵌套会错乱。
 verify_rule() { # verify_rule <type> <enabled> [score]
   local bad
@@ -333,8 +333,8 @@ b1r=$(metric "$J1" 'xsl_jump_risk_rule_unusable_total'); b2r=$(metric "$J2" 'xsl
 b1u=$(metric "$J1" 'xsl_jump_ua_feature_unusable_total'); b2u=$(metric "$J2" 'xsl_jump_ua_feature_unusable_total')
 MY "INSERT INTO xsl_base.risk_rule (rule_type, match_value, score, priority, enabled) VALUES ('m408_bogus_rule','', 5, 900, 1)" >/dev/null
 MY "INSERT INTO xsl_base.ua_feature (dim, seq, feature_key, tokens) VALUES ('container', 950, 'm408_bogus_key', 'm408bogus')" >/dev/null
-# 两份快照都是**读时刷新**的：注入之后必须过完 TTL（30s）再打第一击，那一次才会真的回源。
-# 不等就计数为 0 是合法行为而不是缺陷——M3-09 的 R3 格记过同族教训（"热路径不会回源"）。
+# 两份快照都是读时刷新的：注入之后必须过完 TTL（30s）再打第一击，那一次才会真的回源。
+# 不等就计数为 0 是合法行为而不是缺陷（"热路径不会回源"）。
 note "注入完先等 ${REFRESH_SECONDS}s 过 TTL，再打第一击（那一次才回源、才会计数）"
 sleep "$REFRESH_SECONDS"
 use_campaign f-dirty
@@ -372,7 +372,7 @@ fi
 if want H; then
 echo; echo "-- H 看板接口与宣发平台台账：同一个数（先造得出 bot，再比三处）"
 # is_bot 要有真值才谈得上"疑似刷量这一档端到端对不对"：把 ua_headless 的分调过阈值（阈值仍是默认 40）。
-# 这一手在 D 段已经验过是表驱动的，这里只是把同样的形态端到端再看一遍。
+# D 段已验过它由规则表驱动，这里只是把同样的形态端到端再看一遍。
 set_rule ua_headless 1 40
 use_campaign h
 C=$(gen); hd=$(code_of "$C" headless); br=$(code_of "$C" burst)
@@ -394,8 +394,8 @@ print("pv=%s valid=%s blocked=%s" % (d["pv"], d["valid_pv"], d["blocked_pv"]))
 PYH
 check "H-blocked-tier-sums-into-pv" yes "$(head -1 /tmp/m408-h2.out)"; note "$(tail -1 /tmp/m408-h2.out)"
 
-# 回传只看"已关闭的分钟"（M3-03 的口径），所以不能"随便等 80 秒"：要等到**本次点击所在那一分钟关掉**再推。
-# 第一版就是等过头了——窗口一路往前挪，自己的数据反而掉出回看范围，四轮都推不到（台账读回 NULL）。
+# 回传只看"已关闭的分钟"，所以要等到本次点击所在那一分钟关掉再推。
+# 等过头也不行：窗口一路往前挪，自己的数据反而掉出回看范围，几轮都推不到（台账读回 NULL）。
 SEC=$(date +%S); sleep $(( 70 - 10#$SEC ))
 ledger=""
 for round in 1 2 3; do

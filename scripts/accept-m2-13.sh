@@ -1,14 +1,14 @@
 #!/usr/bin/env bash
-# M2-13 验收（防刷主线的端到端证据，覆盖 M2-11 全部行为）：
+# M2-13 验收（防刷主线的端到端证据，覆盖频控的全部行为）：
 #   A. 链接级阈值：3 次内 302，第 4 次起 429 + Retry-After
 #   B. 维度隔离：同 IP 换 code 不受影响；不同来源 IP 各自独立计数
 #   C. 伪造不可绕：经 nginx 时自带 X-Forwarded-For / X-Real-IP 不改变身份（安全断言）
 #   D. 顺序证据：被频控拦下的请求不消耗 access_limit（余数 = 上限 − 放行数）
 #   E. 事件仍记录：被拦的击进 ClickHouse 且 risk_flags 的 bit0 置位（blocked_pv 读这一位；
-#      risk_score=25 在本部署里给出同一个数，但那是"分数恰好只有一种来源"的巧合，不能当判据）
+#      判据只看 bit0，risk_score 恰好同值属巧合）
 #   F. 窗口滑过后恢复放行
-#   G. 配额对账（M2-12）：Redis 权威值镜像进 MySQL；丢键后按快照收口而不是回到满额
-#   H. Redis 停机（放最后）：跳转不跌零，频控退化为进程内计数并带 mode=local 指标（DESIGN 8.3）
+#   G. 配额对账：Redis 权威值镜像进 MySQL；丢键后按快照收口而不是回到满额
+#   H. Redis 停机（放最后）：跳转不跌零，频控退化为进程内计数并带 mode=local 指标
 # 前置：make images && make up（jump/admin 为含频控的镜像）。
 # 口径：断言一律走 nginx :80 真实入口；只有 B/G 用 8020 直连来模拟"另一个来源 IP"
 #       （直连时没有 nginx，X-Real-IP 由脚本自己给，正是用来验证 jump 侧的取值优先级）。
@@ -132,7 +132,7 @@ for i in 1 2 3 4; do
 done
 check "C1 自带 XFF/X-Real-IP 绕不过频控（4 次全 429）" "429 429 429 429" "${C_ST[*]}"
 
-# ================= D. 频控不烧配额 =================
+# ================= D. 频控不消耗配额 =================
 REMAIN=$($RCLI GET "sl:cnt:$CODE_A" | tr -d '\r')
 check "D1 被拦的请求不消耗 access_limit" "$((50 - A_OK))" "$REMAIN"
 note "sl:cnt:$CODE_A 余数=$REMAIN（A 段放行 $A_OK、拦 $A_BLOCK，C 段又拦 4 次）"
@@ -151,8 +151,8 @@ check "E1 被频控拦下的点击以 bit0 落库" "yes" \
 ok_in_ch=$(curl -s -m 20 -u "$CH_CRED" 'http://127.0.0.1:8123/' \
   --data-binary "SELECT count() FROM xsl.click_event FINAL WHERE short_code IN ('$CODE_A','$CODE_B') AND bitAnd(risk_flags, 1)=0")
 note "click_event：bit0=1 共 $got 行（脚本内拦下 $EXPECTED）、bit0=0 共 $ok_in_ch 行（放行 $allowed）"
-# E2/E3（M3-01 对账键的两种含义）：被拦的点击压根没生成跳转目标 → click_id 必须是空串；
-# 放行出去的那些才带得上 xy_click_id。反过来（给拦下的编一个 id）会让对账以为这一击到过落地页。
+# E2/E3（对账键的两种含义）：被拦的点击没有跳转目标 → click_id 必须是空串，
+# 只有放行的才带 xy_click_id；给拦下的编一个 id 会让对账误认为这一击到过落地页。
 blank=$(curl -s -m 20 -u "$CH_CRED" 'http://127.0.0.1:8123/' \
   --data-binary "SELECT count() FROM xsl.click_event FINAL WHERE short_code IN ('$CODE_A','$CODE_B') AND bitAnd(risk_flags, 1)=1 AND click_id=''")
 check "E2 被拦击的 click_id 为空串" "yes" \
@@ -169,7 +169,7 @@ sleep "$WAIT"
 r=$(req "$CODE_A"); tally "$(status_of "$r")"
 check "F1 下一窗口恢复放行" 302 "$(status_of "$r")"
 
-# ================= G. 配额对账与 Redis 丢键后的冷重建（M2-12）=================
+# ================= G. 配额对账与 Redis 丢键后的冷重建 =================
 CODE_Q=$(create_link 100000 5); CODES+=("$CODE_Q")
 del_keys "$CODE_Q"
 note "fixture Q=$CODE_Q（quota=5、频控放宽）：先正常消耗 3 次"
@@ -203,7 +203,7 @@ check "G4 丢键后按快照收口（只再放 2 次，而不是回到满额 5 �
 
 # ================= H. Redis 停机：不跌零 + 频控降级（放最后做）=================
 # 这段会 docker stop/start Redis：jump 侧在恢复瞬间可能有一两次调用失败走 fail-open
-# （那是 DESIGN 8.3 的正确行为），但会让上面 G 段的配额计数失真 —— 所以故障演练必须放在最后。
+# （那是预期行为），但会让上面 G 段的配额计数失真——所以故障演练必须放在最后。
 note "docker stop xsl-redis-1（DESIGN 8.3：频控退化为进程内计数，跳转不跌零）"
 docker stop xsl-redis-1 > /dev/null 2>&1
 R=()

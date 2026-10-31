@@ -1,4 +1,4 @@
--- M1-04 seed：mock 租户（api_key 即 HMAC 共享密钥）与本地多域名池（DESIGN 9.4 / 9.5）
+-- seed：mock 租户（api_key 同时是 HMAC 共享密钥）与本地多域名池。
 -- 幂等：ON DUPLICATE KEY UPDATE 只刷新非敏感字段，不覆盖运行期状态。
 
 INSERT INTO xsl_base.tenant (tenant_id, name, type, quota_links, quota_qps, status, api_key, api_key_status)

@@ -5,12 +5,15 @@ import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.data.redis.core.StringRedisTemplate;
+import org.springframework.data.redis.core.script.DefaultRedisScript;
+import org.springframework.data.redis.core.script.RedisScript;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.stereotype.Component;
 
 import java.time.Duration;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.UUID;
 
 /**
  * 预生成短码池：Redis List 供给，SADD 唯一集防碰撞，SETNX 锁防多实例重复补池，DB 登记租约。
@@ -20,6 +23,11 @@ public class ShortCodePoolService {
 
     private static final Logger log = LoggerFactory.getLogger(ShortCodePoolService.class);
     private static final int MAX_COLLISION_ATTEMPTS_FACTOR = 3;
+
+    /** 比较后再删：只有值等于自己写进去的那串才释放，避免解掉别人的锁。 */
+    static final RedisScript<Long> RELEASE_LOCK = new DefaultRedisScript<>(
+            "if redis.call('get', KEYS[1]) == ARGV[1] then return redis.call('del', KEYS[1]) else return 0 end",
+            Long.class);
 
     private final StringRedisTemplate redis;
     private final JdbcTemplate jdbc;
@@ -71,8 +79,10 @@ public class ShortCodePoolService {
     }
 
     public int refill() {
+        // 锁值必须是本次持有者的标识：补池超过 TTL 时锁已易主，无条件 delete 会解掉别人的锁
+        String token = UUID.randomUUID().toString();
         Boolean locked = redis.opsForValue()
-                .setIfAbsent(refillLockKey(namespace), "instance", Duration.ofSeconds(60));
+                .setIfAbsent(refillLockKey(namespace), token, Duration.ofSeconds(60));
         if (!Boolean.TRUE.equals(locked)) {
             log.info("[pool] ns={} 他实例补池中，本次跳过", namespace);
             return 0;
@@ -91,7 +101,7 @@ public class ShortCodePoolService {
             log.info("[pool] 补水位 ns={} 目标={} 补充={} 现水位={}", namespace, capacity, fresh.size(), size());
             return fresh.size();
         } finally {
-            redis.delete(refillLockKey(namespace));
+            redis.execute(RELEASE_LOCK, List.of(refillLockKey(namespace)), token);
         }
     }
 

@@ -1,28 +1,26 @@
 #!/usr/bin/env bash
-# 端到端归因对账（DESIGN 6.4 的两条判定式，M3-04）——一个可反复跑的**核对工具**，不是验收脚本。
+# 端到端归因对账（M3-04）——一个可反复跑的核对工具，不是验收脚本。
 #
 #   ① 传输完整性 = |平台收到的 Σpv − ClickHouse 明细同窗口 pv| ÷ 明细 pv     默认要求 < 2%
 #   ② 归因可 join = 订单里能在明细找到 click_id 的条数 ÷ 订单总数            默认要求 ≥ 98%
 #   观测项（不进阈值）：click_stat_minute 聚合表与明细的差——async_insert 未合并 part 会带来已知偏差，
-#                      混进阈值就会掩盖真问题（6.4 那条），所以只打印、只记数。
+#                      混进阈值就会掩盖真问题，所以只打印、只记数。
 #
 # 用法：
 #   scripts/recon-attribution.sh <campaign_id> [from "YYYY-MM-DD HH:MM"] [to 同上，左闭右开]
-#       不给 from/to 就自己按该活动在明细里的时间范围推（T+1 手工核对时省得记窗口）
 #   --max-diff <pct>   改 ① 的阈值      --min-join <pct>  改 ② 的阈值
-#   --keep-bad         有一条超出阈值时也只打印、不让退出码变红（只想看数的时候用）
+#   --keep-bad         有超出阈值时也只打印、不让退出码非零（只想看数的时候用）
 #
 # 退出码：0 = 两条都在阈值内（或该侧无数据、判 n/a）；1 = 有一条超出阈值；2 = 参数或数据读不出来。
 #
-# 两个时钟的约定（与 03-mock-schema.sql 顶部注释同一条，别改）：
-#   · 窗口 [from, to) 走**点击侧墙上时钟**：明细的 click_time、平台的 attribution_stat.minute 都是它
-#     （CH 会话时区是 UTC、列里存的就是上海墙上时钟串，DESIGN 4.2）；
+# 两个时钟的约定（与 03-mock-schema.sql 顶部注释是同一条）：
+#   · 窗口 [from, to) 走点击侧墙上时钟：明细的 click_time、平台的 attribution_stat.minute 都是它
+#     （CH 会话时区是 UTC、列里存的就是上海墙上时钟串）；
 #   · 订单侧因此用 first_click_time（订单自带的归因点击时刻，同一个时钟）来切窗口，
-#     **不用 create_time**（那是 mock 服务器收到的时刻，MySQL 容器是 UTC，差 8 小时）——
-#     拿它对点击窗口，正确的订单会被整批算成"找不到"，报出来的差异全是假的。
+#     不用 create_time（那是 mock 服务器收到的时刻，MySQL 容器是 UTC，差 8 小时）——
+#     拿它对点击窗口，正常的订单会被整批算成找不到。
 #
-# 两侧必须取同一个**已关闭**的分钟区间：回传只推已关闭分钟（6.3-3），拿"现在"对"现在"会得到一个
-# 永远不为零的假差异——这是 6.4 特意写明的执行细节。
+# 两侧必须取同一个已关闭的分钟区间：回传只推已关闭分钟，拿"现在"对"现在"会得到一个永远不为零的差异。
 set -uo pipefail
 source "$(dirname "$0")/lib-devenv.sh"   # 口令从 .env 来，脚本里不落明文
 
@@ -129,7 +127,7 @@ note "观测：click_stat_minute Σpv=$AGG_PV 与明细差 ${AGG_DIFF}%（不判
 VERDICT=PASS
 [[ "$T_VERDICT" == FAIL || "$J_VERDICT" == FAIL ]] && VERDICT=FAIL
 [[ $KEEP_BAD -eq 1 && "$VERDICT" == FAIL ]] && { note "--keep-bad：只报数不改退出码"; VERDICT=PASS; }
-# RESULT 是机器可读行：一个字段一个值，所以窗口写成 ISO 的 'T' 形式——带空格的 '2026-10-11 15:42:00'
-# 会把 from/to 各切成两段，任何按空格取数的调用方都会读错（验收脚本第一轮就撞上了）。
+# RESULT 是机器可读行，一个字段一个值，所以窗口写成 ISO 的 'T' 形式：
+# 带空格的时间串会把 from/to 各切成两段，按空格取数的调用方会读错。
 echo "RESULT transport_diff_pct=$DIFF_PCT transport=$T_VERDICT join_pct=$JOIN_PCT join=$J_VERDICT orders=$N_ORDERS matched=$N_MATCHED missing=$N_MISSING detail_pv=$DETAIL_PV platform_pv=$PLATFORM_PV agg_pv=$AGG_PV agg_drift_pct=$AGG_DIFF from=$(printf '%s' "$FROM" | tr ' ' 'T') to=$(printf '%s' "$TO" | tr ' ' 'T') verdict=$VERDICT"
 [[ "$VERDICT" == PASS ]] || exit 1

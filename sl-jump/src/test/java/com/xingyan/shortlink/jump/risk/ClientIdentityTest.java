@@ -8,10 +8,11 @@ import static org.junit.jupiter.api.Assertions.assertNotEquals;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 /**
- * M2-11 客户端 IP 口径（频控维度与 ClickEvent.ip_hash 同源）。
- * 关键性质：客户端自带的 {@code X-Forwarded-For} 不能改变身份——XFF 首元素由发起方任意填，
- * 用它做频控键等于把开关交给攻击者。nginx 侧 {@code X-Real-IP=$remote_addr} 是覆盖式写入的，
- * 所以优先信它；只有绕过 nginx 直连（本机直读 8020 的验收路径）才回落 XFF 末段 / remoteAddr。
+ * 客户端 IP 口径：频控维度与 ClickEvent.ip_hash 用同一个身份。
+ *
+ * <p>客户端自带的 X-Forwarded-For 不能改变身份：XFF 首元素由发起方任意填，
+ * 拿它做频控键等于把开关交给发起方。nginx 侧的 X-Real-IP 是覆盖式写入的，所以优先信它；
+ * 只有绕过 nginx 直连时（本机直读 8020 的验收路径）才回落到 XFF 末段或 remoteAddr。
  */
 class ClientIdentityTest {
 

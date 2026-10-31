@@ -11,8 +11,7 @@ import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 /**
- * 评分求值（M4-04，DESIGN 5.3 第 3 层）。纯函数所以每条分支都能钉住——
- * 特别是那两条"看起来理所当然、其实决定看板含义"的：
+ * 评分求值的纯函数分支，每条都能钉住——特别是决定看板含义的那两条：
  * 位与分数各管各的（分数不参与分类），以及 bit0 不归规则表管。
  */
 class RiskScorerTest {
@@ -62,7 +61,7 @@ class RiskScorerTest {
 
     @Test
     void rateLimitedSetsBit0EvenWhenTheRuleIsDisabled() {
-        // 只给 ua_headless 一条规则（等于运维把 rate_over 关掉/删了），被拦的那一击仍必须留下"被拦过"这个事实
+        // 只给 ua_headless 一条规则（等于 rate_over 被关掉或删了），被拦的那一击仍要留下"被拦过"这个事实
         RiskScorer.Outcome o = eval("Mozilla/5.0 (Macintosh; Intel Mac OS X)", "https://x/", "1.2.3.4", true, UA);
         assertEquals(RiskRuleType.RATE_OVER.bit(), o.flags(), "bit0 是第 2 层的事实，不由规则表 enabled 决定");
         assertEquals(0, o.score(), "规则被关掉时它不再贡献分——但那位该照旧在");

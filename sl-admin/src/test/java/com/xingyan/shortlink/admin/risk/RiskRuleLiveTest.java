@@ -22,11 +22,9 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.junit.jupiter.api.Assumptions.assumeTrue;
 
 /**
- * 规则表真源与校验（M4-03，DESIGN 5.3/6.2 双轨）。活体：连本机 xsl_base（缺口令或库不可达则跳过）。
- *
- * <p>为什么值得为一张四行的字典库写活体测试：校验器是这条链上<b>唯一</b>的护栏——jump 侧对非法规则
- * 只会"计数 + 跳过"，所以一条非法值一旦落库，表现是"这条规则从此没生效"，看板上只是某个计数偏小，
- * 谁都不会报错。那种失败只能在写入前挡住。
+ * 风控规则表真源与校验：连本机 compose MySQL @3307 的 xsl_base，缺口令或库不可达则跳过。
+ * 校验器是这条链上唯一的护栏：jump 侧对非法规则只计数并跳过，非法规则落库后没有任何报错，
+ * 表现只是某条规则从此不生效，所以必须在写入前挡住。
  */
 class RiskRuleLiveTest {
 

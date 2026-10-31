@@ -73,6 +73,8 @@
 | F7 全局字典可被任意租户 key 改写 | **已修（审查轮内做的，不在第一波任务表里）**：两个写接口移到 `/internal/**`，nginx 没有这个前缀的 location、网关只护 `/api/**`，租户从入口到不了。实现的是"移出租户可达面"，不是评审设想的 ops key 与租户 key 区分 | `sl-admin/.../risk/RiskRuleController.java:20`、`sl-admin/.../ua/UaFeatureController.java:18` |
 | F10 IP 盐随 yml 入库 | **已修**：compose 改成 `${XSL_IP_SALT:?}` 强制注入（缺变量就起不来），`make devenv` 生成随机盐；yml 里那个默认值只在宿主机裸跑 jar 时才生效 | `deploy/compose/docker-compose.yml:200`、`:229` |
 | F22 幂等是 get→执行→set | **一半已修**：改成 `setIfAbsent(IN_PROGRESS)` 先占键、抢不到就按"执行中"返 409；但占键与查询这段没有 catch，Redis 本身不可用时仍返回 500，评审提的 fail-open 策略待定 | `sl-admin/.../idem/IdempotencyFilter.java:65`、`:63-71` |
+| F23 补池锁无 owner、抢不到就抛 | **一半已修**：抢不到锁改为跳过并返回 0（审查轮）；锁值改成每次获取生成的随机标识，释放走"值相等才删"的 Lua——补池超过锁 TTL 时锁已易主，无条件 delete 会解掉别人的锁。**未修**：单次同步灌满 capacity、`sl:pool:<ns>:seen` 无 TTL 无上限 | `sl-admin/.../pool/ShortCodePoolService.java:73`、`RELEASE_LOCK` |
+| F24 版本号是读-改-写 | **已修**：`commitRoute` 读出当前 version 后带 `version = 读到的那版` 条件写，落空就重读版本、用新版重算快照再试（上限 8 次），用尽仍冲突报 409；`link_route.version` 与 `route_json` 里记的那版必须一致，由测试钉住 | `sl-admin/.../link/LinkService.java` 的 `commitRoute`；`LinkServiceVersionGuardTest` |
 
 ## 这份回填里最该记住的一条，不是任何单个缺陷
 

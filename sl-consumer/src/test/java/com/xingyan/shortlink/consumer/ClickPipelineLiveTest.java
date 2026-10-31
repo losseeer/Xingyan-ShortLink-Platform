@@ -29,7 +29,7 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.junit.jupiter.api.Assumptions.assumeTrue;
 
 /**
- * M1-09 验收（活体 infra，不可达则跳过）：Kafka→批量消费→ClickHouse 落库计数；
+ * 活体 infra（不可达则跳过）：Kafka→批量消费→ClickHouse 落库计数；
  * 同 event_id 重复投递被 ReplacingMergeTree 幂等消化（count FINAL 不增）。隔离码 m109itest。
  */
 class ClickPipelineLiveTest {
@@ -41,8 +41,7 @@ class ClickPipelineLiveTest {
     @BeforeAll
     static void up() {
         assumeTrue(infraUp());
-        // 缺口令要跳过而不是拿空串去连：直接连会得到 403 "password is incorrect"，
-        // 长得像产品认证坏了（其余活体测试都是这个 assumeTrue 形状，这里此前漏了）
+        // 缺口令就跳过：拿空串连会得到 403 "password is incorrect"，像产品认证坏了
         String password = System.getenv("XSL_CH_PASSWORD");
         assumeTrue(password != null && !password.isBlank(), "缺 XSL_CH_PASSWORD（make verify 会从 .env 注入）");
         ch = new ClickHouseWriter("http://localhost:8123/", "xsl_app", password, "xsl");
@@ -72,7 +71,7 @@ class ClickPipelineLiveTest {
         ClickEvent e = new ClickEvent();
         e.setEventId(eventId);
         e.setShortCode(CODE);
-        // M3-01 的对账键：跳转 URL 上的 xy_click_id，订单侧带回的就是它
+        // 对账键：跳转 URL 上的 xy_click_id，订单侧带回的就是它
         e.setClickId("c-" + eventId);
         e.setClickTime(ts);
         e.setIpHash("hash-" + eventId);
@@ -80,8 +79,8 @@ class ClickPipelineLiveTest {
         e.setCampaignId("cm-1");
         e.setTenantId(1001);
         e.setUtmParams("{}");
-        // M4-02：事实位与判定版本要能整条链路走过去（事件 → Kafka → 批量消费 → CH 两列）。
-        // 这里写的是合成值，测的是"列在不在、有没有被写丢"，不是分类对不对（那归 accept-m4-08.sh）。
+        // 事实位与判定版本要整条链路走过去（事件 → Kafka → 批量消费 → CH 两列）；
+        // 这里写合成值，只测列在不在、有没有被写丢，分类对不对不在这里验。
         e.setRiskFlags(1);
         e.setFeatureVersion("ua-deadbeef");
         return e;
@@ -102,8 +101,7 @@ class ClickPipelineLiveTest {
         cc.put(ConsumerConfig.KEY_DESERIALIZER_CLASS_CONFIG, StringDeserializer.class);
         cc.put(ConsumerConfig.VALUE_DESERIALIZER_CLASS_CONFIG, StringDeserializer.class);
         cc.put(ConsumerConfig.MAX_POLL_RECORDS_CONFIG, 500);
-        // 不开 auto.commit，也不从 earliest 起爬：早先版本要越过 topic 的全部历史消息才拿得到
-        // 自己那 3 条，积压涨到几百万条后 20s 内跑不完（表现为"Kafka 应收到 3 条投递 expected 3 was 0"）。
+        // 不开 auto.commit，也不从 earliest 起爬：越过 topic 的历史积压会拖到 20s 内跑不完
         cc.put(ConsumerConfig.ENABLE_AUTO_COMMIT_CONFIG, false);
 
         String idA = UUID.randomUUID().toString(), idB = UUID.randomUUID().toString();
@@ -112,8 +110,7 @@ class ClickPipelineLiveTest {
         try (KafkaProducer<String, String> p = new KafkaProducer<>(pc);
              KafkaConsumer<String, String> c = new KafkaConsumer<>(cc)) {
             // 同一事件投递两次（模拟 at-least-once 重复），另加一条正常事件。
-            // 先发、从 RecordMetadata 拿分区与位点：不猜分区（M2-22 加分区后也不受影响），
-            // 也不依赖 topic 既有体量。
+            // 先发、从 RecordMetadata 拿分区与位点：不猜分区，也不依赖 topic 既有体量。
             var m1 = p.send(new ProducerRecord<>(TOPIC, CODE, mapper.writeValueAsString(event(idA, base)))).get();
             var m2 = p.send(new ProducerRecord<>(TOPIC, CODE, mapper.writeValueAsString(event(idA, base)))).get();
             var m3 = p.send(new ProducerRecord<>(TOPIC, CODE, mapper.writeValueAsString(event(idB, base + 1)))).get();
@@ -140,16 +137,14 @@ class ClickPipelineLiveTest {
         long count = ch.countByCode(CODE);
         assertEquals(2, count, "重复 event_id 被幂等消化，FINAL 计数恰为 2");
 
-        // 对账键必须与事件一起落库（缺这一步，M3 的订单↔点击对账就没有 join 键）
+        // 对账键必须与事件一起落库，否则订单↔点击对账没有 join 键
         String landed = ch.scalar("SELECT groupArray(click_id) FROM (SELECT DISTINCT click_id FROM "
                 + "xsl.click_event FINAL WHERE short_code = '" + CODE + "')");
         assertTrue(landed.contains("c-" + idA) && landed.contains("c-" + idB),
                 "click_id 应随事件落库，实际读到 " + landed);
 
-        // M4-02：risk_flags / feature_version 落库。这两个值一旦写丢，M4-07 换口径后看板会把
-        // 所有点击都算成"没被拦、依据不明"，而那种失败在接口上是绿的（数字照样有，含义已经空了）。
-        // 不用数组输出：clickhouse-client 会把元素渲染成 'ua-deadbeef'（单引号），
-        // 拿它当期望值等于在测客户端格式。三个标量拼一条串，值与格式都唯一。
+        // risk_flags/feature_version 一旦写丢，看板会把全部点击算成"没被拦、依据不明"，而接口仍是绿的
+        // 用三个标量拼一条串而非数组：clickhouse-client 会把数组元素渲染成带单引号的串，拿它当期望值等于在测客户端格式
         String flags = ch.scalar("SELECT concat(toString(sum(risk_flags)), '|', toString(uniqExact(feature_version)), "
                 + "'|', any(feature_version)) FROM xsl.click_event FINAL WHERE short_code = '" + CODE + "'");
         assertEquals("2|1|ua-deadbeef", flags.replace(" ", ""),

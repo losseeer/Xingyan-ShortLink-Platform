@@ -1,9 +1,9 @@
 #!/usr/bin/env bash
-# M1-11 事件链路两段测（DESIGN 8.1-A「先关 consumer 测堆积，再开 consumer 测追赶」）：
+# M1-11 事件链路两段测：
 #   第一段：停 consumer → 持续打跳转 → 度量生产端能压进 Kafka 多少 events/s（broker 堆积）；
 #   第二段：放开 consumer → 追平 lag → 度量消费+写库的追赶吞吐，并对账"生产数 = 落库数"。
-# 对账口径：本轮所有热码共用一个 campaign_id（setup 打的标），CH 里按 campaign 数出来即可，
-# 不受历史数据干扰；重复由 event_id + ReplacingMergeTree 幂等消化。
+# 对账口径：本轮热码共用一个 campaign_id，CH 里按 campaign 计数，不受历史数据干扰；
+# 重复由 event_id + ReplacingMergeTree 幂等消化。
 source "$(dirname "$0")/lib-bench.sh"
 
 [[ -f "$TMP_DIR/bench-meta.env" ]] || { echo "先跑 bench/setup-hot-links.sh"; exit 1; }
@@ -13,9 +13,8 @@ THREADS=${THREADS:-8}
 CONNS=${CONNS:-200}
 export BENCH_CODES_FILE="${BENCH_CODES_FILE:-$TMP_DIR/hot-codes.txt}"
 
-# 前置断言：consumer 必须在跑。本测第一段就要停掉它，如果不检查，"从一开始就没起来"
-# 与"被本测停掉"长得一模一样：追赶超时 → 吞吐算出几百 events/s、CH 零新增、丢失率 100%，
-# 数字看着像结论其实全是空跑（本机真出过一次：kafka-init 幂等写错让 consumer 永远起不来）。
+# 前置断言：consumer 必须在跑。本测第一段就要停掉它，不检查的话"从一开始就没起来"
+# 与"被本测停掉"无从区分，测出的是空数据却像结论。
 if [[ "$(docker inspect -f '{{.State.Running}}' xsl-consumer-1 2>/dev/null)" != "true" ]]; then
   echo "FATAL：xsl-consumer-1 未在运行（先 make up；若 make up 没报错也要看 docker ps -a 里 kafka-init 的退出码）"
   exit 1
@@ -24,8 +23,7 @@ curl -s -m 5 -o /dev/null http://127.0.0.1:8040/actuator/health || {
   echo "FATAL：consumer :8040 不可达，测出来的是空数"; exit 1; }
 
 log_end_offset() {
-  # 用 kafka-get-offsets 直接取 LOG-END-OFFSET：--describe --all-topics 的列位在未消费分区上是 "-"，
-  # 早先按 $5 解析取到 0，把"生产数"算成了 0（本机实测踩到）
+  # 用 kafka-get-offsets 直接取 LOG-END-OFFSET：--describe 的列位在未消费分区上是 "-"，按列解析会取到 0
   $COMPOSE exec -T kafka /opt/kafka/bin/kafka-get-offsets.sh --bootstrap-server localhost:9092 \
     --topic shortlink-click --time -1 2>/dev/null | awk -F: '{s+=$3} END {print s+0}'
 }

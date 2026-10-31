@@ -1,14 +1,14 @@
 #!/usr/bin/env bash
-# M2-35 验收（**M2 出口标准"UA 重放脚本全绿"就落在这一份**）：
-#   A. 14 条真实 UA 逐条断言：命中的 target_type、响应形态（302 / 200 中间页）、
+# M2-35 验收（UA 重放脚本，"UA 重放全绿"这条出口标准以本文件为准）：
+#   A. 逐条真实 UA 断言：命中的 target_type、响应形态（302 / 200 中间页）、
 #      中间页里的 scheme / urlLink / 引导地址、以及 no-store 头
 #   B. priority 跨维度排序：容器规则先于设备规则（Windows 里的 QQ 走 QQ 页而不是 PC 页）
 #   C. 全不命中落 origin_url（curl 那条），不是错误也不是白屏
 #   D. 同一批 UA 的 device_type/os 落进 ClickHouse（与 accept-m2-32 同一套词汇表口径）
-#   E. 中间页里的 H5 地址带着本次 xy_click_id，跟着打完确实是 mock 购票页（M2-34 的最后一里）
+#   E. 中间页里的 H5 地址带着本次 xy_click_id，跟着打完确实是 mock 购票页
 #   F. 回退开关（放最后）：XSL_JUMP_MODE=direct302 之后同一批 UA 全 302、body 0B、无 no-store；
-#      复位后再测一条仍回 200。容器里 printenv 一起断 —— 透传缺失时"改环境变量就能回退"是假的
-# 前置：make images && make up（jump 为含 M2-33 的镜像）；make tls（mock 页 443 用）。
+#      复位后再测一条仍回 200。容器里 printenv 一起断——透传缺失时"改环境变量就能回退"是假的
+# 前置：make images && make up；make tls（mock 页 443 用）。
 # 口径：全部走 nginx :80 真实入口；fixture 与事件按 code 清理；停机/切换类动作一律排在最后。
 set -uo pipefail
 source "$(dirname "$0")/lib-devenv.sh"
@@ -68,7 +68,7 @@ RULES='{"rules":[
   "target_type":"h5","target_url":"https://mock.ticketsales.test/pc","scheme_url":null,"fallback_url":null}
 ]}'
 # priority 30 用 in:qq,weibo —— weibo 样本因此落 /qq 而不是某个 weibo 专属页：
-# 这一条同时验证"in 列表里的第二个值也算命中"（条件值必须都在词汇表内，写 facebook 会被校验器 400 挡掉）。
+# 这一条同时验证"in 列表里的第二个值也算命中"（条件值必须都在词汇表内，写 facebook 会被校验器 400 拒绝）。
 
 create_link() {
   local resp
@@ -164,13 +164,11 @@ for row in "${SAMPLES[@]}"; do
       [[ "$loc" == *"xy_click_id="* ]] && { echo "PASS A-$name-click-id"; ((pass++)); } || { echo "FAIL A-$name-click-id"; ((fail++)); }
       ;;
   esac
-  # B：容器规则先于设备规则（qqbrowser-windows 走 /qq 而不是 /pc）
   [[ "$name" == "qqbrowser-windows" ]] && check "B-priority-across-dimensions" "/qq?" "$(echo "$loc" | grep -o '/[a-z]*?' | head -1)"
-  # C：全不命中落 origin_url
   [[ "$name" == "curl" ]] && check "C-no-rule-falls-to-origin" "$ORIGIN?" "${loc:0:${#ORIGIN}+1}"
 done
 
-# ── D. 同一批 UA 的 device_type/os 入库（词汇表与规则条件值同源）
+# ── D. 同一批 UA 的 device_type/os 入库
 GOT=$(wait_for_events "$HITS")
 check "D-events-landed" "$HITS" "$GOT"
 for row in "${SAMPLES[@]}"; do
@@ -184,9 +182,9 @@ for row in "${SAMPLES[@]}"; do
 done
 check "D-no-empty-columns" 0 "$(ch "SELECT count() FROM xsl.click_event WHERE short_code='$CODE' AND (device_type='' OR os='')")"
 
-# ── E. 最后一里：中间页里的 H5 地址跟着打完是 mock 购票页（M2-34）
-# click_id 本身不入库（click_event 表没有这一列，trace_id 也没落 CH），所以这里只断到
-# "页面里带的是本次的 id、两次点击的 id 不同、终点打得开"；端到端用 click_id 对账是 M3 的活儿。
+# ── E. 中间页里的 H5 地址跟着打完是 mock 购票页
+# click_id 本身不入库（click_event 表没有这一列，trace_id 也没落 CH），所以这里只断
+# "页面里带的是本次 id、两次点击的 id 不同、终点打得开"；端到端按 click_id 对账不属本脚本范围。
 hit "Mozilla/5.0 (iPhone; CPU iPhone OS 16_6 like Mac OS X) MicroMessenger/8.0.40" > /dev/null
 FALLBACK=$(sed -n 's/.*<a href="\([^"]*\)".*/\1/p' /tmp/m235-body | head -1 | sed 's/&amp;/\&/g')
 CID1=$(printf '%s' "$FALLBACK" | sed -n 's/.*xy_click_id=\([A-Za-z0-9]*\).*/\1/p')

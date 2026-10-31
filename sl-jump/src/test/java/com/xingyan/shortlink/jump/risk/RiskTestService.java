@@ -7,8 +7,8 @@ import java.util.Arrays;
 import java.util.List;
 
 /**
- * 单测夹具：一份**永不变化、不连库**的规则快照（DESIGN 5.3 的规则表在单测里不该要求 MySQL 在跑）。
- * 评分本身的分支由 RiskScorerTest 直接对着快照测；这里只负责把 RiskService 拼起来给跳转链用。
+ * 单测夹具：一份永不变化、不连库的规则快照，跳转链的单测因此不需要 MySQL 在跑。
+ * 评分分支由 RiskScorerTest 直接对着快照测；这里只负责把 RiskService 拼起来给跳转链用。
  */
 public final class RiskTestService {
 

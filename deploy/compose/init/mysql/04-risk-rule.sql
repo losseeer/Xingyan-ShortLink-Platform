@@ -1,11 +1,10 @@
--- M4-03：行为评分规则表（DESIGN 5.3 第 3 层）。字典库 xsl_base，与 tenant/domain_pool 同库、不分片。
+-- 行为评分规则表（第 3 层）。字典库 xsl_base，与 tenant/domain_pool 同库、不分片。
 --
--- 为什么把规则放进库里而不是写死在 jump 里：5.3 那句"以可配置规则表落地"要解决的是
--- "调一次阈值就要发一次版"。同时它必须是**行式真源 + 编译快照**这一对（复用 6.2 路由规则的做法），
--- jump 读的是编译好的快照，不逐请求查库。
+-- 规则放进库而不是写死在 jump 里，解决的是"调一次阈值就要发一次版"。
+-- 它必须是行式真源 + 编译快照这一对：jump 读的是编译好的快照，不逐请求查库。
 --
--- 位（risk_flags 的 bit）不在表里存：它由 rule_type 在代码里定死（RiskRuleType），
--- 存进表等于让"哪一位代表什么"有两个真源——历史行已经写进 ClickHouse 的那些位会失去解释。
+-- 位（risk_flags 的 bit）不在表里存：它由 rule_type 在代码里定死（RiskRuleType）。
+-- 存进表等于让"哪一位代表什么"有两个真源——已经写进 ClickHouse 的那些历史行会失去解释。
 
 CREATE TABLE IF NOT EXISTS xsl_base.risk_rule
 (
@@ -22,8 +21,8 @@ CREATE TABLE IF NOT EXISTS xsl_base.risk_rule
     UNIQUE KEY uk_rule_type (rule_type)
 ) ENGINE = InnoDB DEFAULT CHARSET = utf8mb4 COLLATE = utf8mb4_bin;
 
--- 幂等：只插缺失项，**不覆盖运行期改动**（改一条规则是运维动作，重放 `make db-init` 不该把它刷回去；
--- 这与 domain_pool 那条 seed 故意刷新 status 的做法不同——那个的语义就是"复位到种子形态"）。
+-- 幂等：只插缺失项，不覆盖运行期改动——改一条规则是运维动作，重放 `make db-init` 不该把它刷回去。
+-- 这与 domain_pool 那条 seed 故意刷新 status 的做法不同：那个的语义就是"复位到种子形态"。
 INSERT INTO xsl_base.risk_rule (rule_type, match_value, score, priority, enabled, remark)
 VALUES
     ('rate_over',       '', 25, 10, 1, '第 2 层频控命中；分值从 M2-11 的常量搬进表，默认仍 25 以保持旧断言可读'),

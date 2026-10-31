@@ -1,8 +1,7 @@
 #!/usr/bin/env bash
-# M1-11 主测：跳转吞吐与延迟（DESIGN 8.1-A 口径 wrk -t8 -c200 -d60s，连续 3 轮）。
+# M1-11 主测：跳转吞吐与延迟，wrk 参数取脚本内变量默认值。
 # 入口是 nginx :80（不是直连 jump），命中路径为 Caffeine(L1)/Redis(L2)，
 # 每轮前后取 xsl_jump_route_lookup_total 的分层计数，命中率按 (local+redis)/总查询算。
-# 达标与否照实写进报告，不做四舍五入式美化。
 source "$(dirname "$0")/lib-bench.sh"
 
 ROUNDS=${ROUNDS:-3}
@@ -15,7 +14,7 @@ export BENCH_CODES_FILE="$CODES_FILE"
 [[ -s "$CODES_FILE" ]] || { echo "热码文件不存在：$CODES_FILE（先 bash bench/setup-hot-links.sh）"; exit 1; }
 command -v wrk >/dev/null || { echo "wrk 未安装（brew install wrk）"; exit 1; }
 
-REPORT=$(report_new "m1-11-jump${RUN_LABEL:+-$RUN_LABEL}")   # 变体跑（如 RUN_LABEL=g1）自带后缀，不与默认存档同名
+REPORT=$(report_new "m1-11-jump${RUN_LABEL:+-$RUN_LABEL}")   # 变体跑（RUN_LABEL 非空）自带后缀，不与默认存档同名
 echo "报告：$REPORT"
 {
   echo "## 参数"
@@ -33,7 +32,7 @@ for r in $(seq "$ROUNDS"); do
   BEFORE=$(snap_routes)
   BEFORE_GC=$(snap_gc)
   SAMPLER="$TMP_DIR/stats-r$r.txt"; : > "$SAMPLER"
-  # 负载进行中间歇采样 docker stats（结束后采到的是空载，指认不了瓶颈）
+  # 负载进行中采样 docker stats（结束后只剩空载）
   ( while sleep 10; do docker stats --no-stream --format '{{.Name}} {{.CPUPerc}} {{.MemUsage}}' \
       | grep -E 'jump|nginx' >> "$SAMPLER"; done ) & SAMPLER_PID=$!
   BEFORE_FOUND=$(jump_metric 'xsl_jump_requests_total.*outcome="found"')
@@ -78,7 +77,7 @@ print(f"- 本轮增量：local=+{d.get('local',0)} redis=+{d.get('redis',0)} db=
       f"miss=+{d.get('miss',0)} → 缓存命中率 **{rate:.3f}%**（目标 >99.5%）")
 PY
   } >> "$REPORT"
-  sleep 5   # 轮间歇一下，避免把上一轮的排队尾巴算进下一轮
+  sleep 5   # 轮间歇一下，让排队请求先排空，免得混进下一轮的数
 done
 
 {

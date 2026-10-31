@@ -1,16 +1,15 @@
 #!/usr/bin/env bash
-# M3-10 演练：多域名等价 + 一键切主域（DESIGN 9.5，口径见 DEVELOPMENT_PLAN「M3-09/M3-10 的落地口径」第 8–10 条）
+# M3-10 演练：多域名等价 + 一键切主域
 #
 #   A. 同一条码在 xy1/xy2/xy3 三个 server_name 下 302 的 Location 完全一致（code 与域无绑定）
 #   B. 选域规则的确定性：seed 里三个域 weight 都是 100 ⇒ 生效域必须是字典序最小的 xy1.test，且两次结果相同
-#   C. 把 xy1.test 置 status=2（模拟封禁告警落库）→ 新建的码换域，并**量出换域生效用了多少秒**（选域有 30s 缓存）
+#   C. 把 xy1.test 置 status=2（模拟封禁告警落库）→ 新建的码换域，并量出换域生效用了多少秒（选域有 30s 缓存）
 #   D. 旧域不下线：C 之后，A 那条存量码在 xy1.test 仍要 302（否则一次切换就把发出去的宣传物料全作废）
 #   E. switch_time 落库可查 + 指标 xsl_domain_pool_total 读得到（失败要能看出来是"退回兜底"还是"真在读池子"）
 #   F. 复位成 seed 形状，再建一条码应回到 xy1.test（切回来也要成立）
 #
-# 这个脚本会改 xsl_base.domain_pool 与新建链接，两者都在 trap 里复位（改了部署/数据状态就必须自带兜底复位——
-# ITER-M3 §4 记过两次"中断把环境留在脏状态"）。域名切换不动 nginx：三个 server_name 都指向同一组 upstream，
-# "封禁"绝不等于从 nginx 里删掉一个域。
+# 这个脚本会改 xsl_base.domain_pool 并新建链接，两者都在 trap 的 cleanup 里复位。
+# 域名切换不动 nginx：三个 server_name 都指向同一组 upstream，"封禁"不等于从 nginx 里删掉一个域。
 set -uo pipefail
 source "$(dirname "$0")/lib-devenv.sh"
 
@@ -74,8 +73,8 @@ URL_A=$(create_link "$RUN" same)
 CODE_A=$(printf '%s' "$URL_A" | sed 's#.*/##')
 LOC1=$(hit xy1.test "$CODE_A"); LOC2=$(hit xy2.test "$CODE_A"); LOC3=$(hit xy3.test "$CODE_A")
 printf '%s\n' "$LOC1" "$LOC2" "$LOC3" > /tmp/m310-loc.$RUN.txt
-# 比的是"去掉本次点击 id 之后完全一致"，不是整串相等：xy_click_id 本来就是**一次点击一个**（M3-01），
-# 三个请求必然是三个不同的 id。拿整串比会把一条正确的性质写成一条永远红不了的断言。
+# 比的是"去掉本次点击 id 之后完全一致"，不是整串相等：xy_click_id 本来就是一次点击一个，
+# 三个请求必然是三个不同的 id。拿整串比会得到一条永远不成立的断言。
 STRIPPED=$(awk '{sub(/^302 /,""); sub(/xy_click_id=[^&]*/,"xy_click_id=X"); print}' /tmp/m310-loc.$RUN.txt | sort -u | grep -c "" || true)
 check "A-three-domains-same-target" 1 "$STRIPPED"
 check "A-all-302" 3 "$(grep -c "^302 " /tmp/m310-loc.$RUN.txt)"

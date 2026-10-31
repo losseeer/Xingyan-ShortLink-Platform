@@ -19,14 +19,11 @@ import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assumptions.assumeTrue;
 
 /**
- * 生效域选源的活体验收（compose MySQL @3307 的 {@code xsl_base.domain_pool}，DESIGN 9.5，M3-10）。
+ * 生效域选源的活体验收：读本机 compose MySQL @3307 的 {@code xsl_base.domain_pool}，端口不可达或缺口令则跳过。
+ * 钉住契约：平手按字典序排死（否则"当前生效域"不可复现）；封禁只表示不再发新码，下一个域仍要被选出来；
+ * 一个可用域都没有时返回配置的兜底域而不是抛异常。
  *
- * <p>盯的是两件"不测就会静默错"的事：<b>平手必须按字典序排死</b>（seed 里三个域 weight 都是 100，
- * 不排死就是随机，"现在生效的是哪个域"会变成不可复现的问题），以及<b>封禁只表示不再发新码</b>
- * （所以下一个域要能被选出来，而一个可用域都没有时必须仍有个值可用、不抛异常）。
- *
- * <p>每个用例都会把表恢复到 seed 的形状（{@code status=0/weight=100}）——它改的是本机共享数据字典，
- * 不复位就等于给下一个跑的人留下一个"不知道为什么域名变了"的坑。
+ * domain_pool 是本机共享数据字典：每个用例前后都把表恢复到 seed 形状（{@code status=0/weight=100}）。
  */
 class DomainPolicyLiveTest {
 
@@ -64,7 +61,7 @@ class DomainPolicyLiveTest {
     @BeforeEach
     void seedShape() {
         restoreSeedShape();
-        // ttl 给 1 秒：用例里靠 invalidate() 强制重读，不靠等 TTL——等 TTL 会让测试变成计时器
+        // ttl=1 秒：用例靠 invalidate() 强制重读，不依赖 TTL 到期
         policy = new DomainPolicy(true, "127.0.0.1", 3307, "root", envPassword(), FALLBACK, 1,
                 new SimpleMeterRegistry());
     }

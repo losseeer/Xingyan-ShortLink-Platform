@@ -39,9 +39,9 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.junit.jupiter.api.Assumptions.assumeTrue;
 
 /**
- * M1-06 验收：生成/查询/更新链路对活体 compose Redis(6380)/MySQL(3307)。
- * 手工装配（不经 Spring 代理，@Transactional 原子性由 HTTP 验收脚本在活应用上覆盖）；
- * 基础设施不可达整体跳过。租户用 seed 的 1001/1002，隔离 ns=9998。
+ * 对活体 compose Redis(6380)/MySQL(3307) 验证生成/查询/更新链路；基础设施不可达整体跳过（assumeTrue(infraUp())）。
+ * 手工装配、不经 Spring 代理，@Transactional 原子性由 HTTP 验收脚本在活应用上覆盖。
+ * 租户用 seed 的 1001/1002，码池隔离 ns=9998。
  */
 class LinkServiceLiveTest {
 
@@ -51,13 +51,13 @@ class LinkServiceLiveTest {
     private static final String OK_URL = "https://mock.ticketsales.test/show/1";
 
     /**
-     * 本类写死复用的自定义短码。{@code @AfterEach} 只清"本轮真正建出来的那些"，所以上一轮被打断
-     * （Ctrl-C、容器重启、或 infraUp() 在那一刻返回 false 让收尾的 assumeTrue 直接跳过）就会把它们留在库里，
-     * 下一轮 create() 于是 409 "custom short code already used"——红的是开局而不是被测行为（M3-04 回归就撞上了）。
-     * 开局按名字扫一遍，把"能不能重跑"从"上一轮是否跑完"手里拿回来：这些名字归本类专用，扫掉的只可能是自己的 fixture。
+     * 本类写死复用的自定义短码，名字归本类专用。{@code @AfterEach} 只清本轮真正建出来的那些；
+     * 被中断的一轮会把它们留在库里，导致下一轮 create() 409，所以开局按名字扫一遍保证可重跑——
+     * 扫掉的只可能是自己的 fixture。
      */
     private static final List<String> FIXED_CODES = List.of("dupcode01", "owncode1", "multiten01",
-            "multiten02", "jsonchk01", "ruleord01", "ruletype1", "ruleput01");
+            "multiten02", "jsonchk01", "ruleord01", "ruletype1", "ruleput01",
+            "badrule01", "rulekeep1", "rulescope", "rulescopb");
 
     private static LettuceConnectionFactory redisFactory;
     private static StringRedisTemplate redis;
@@ -102,11 +102,11 @@ class LinkServiceLiveTest {
         ShortCodePoolService pool = new ShortCodePoolService(redis, jdbc, NS, 200, 0.2);
         UrlAdmissionChecker checker = new UrlAdmissionChecker(Set.of("mock.ticketsales.test", ".xystage.test"));
         RouteRuleService ruleService = new RouteRuleService(jdbc, checker);
-        // 直写路径现在会把新值按 version 守卫写进 L2 并发一次失效广播（DESIGN 8.4，M3-02）；
-        // 测试里没有订阅方，广播就是一条没人收的发布，只多一个计数器。
+        // 直写路径把新值按 version 守卫写进 L2 并发一次失效广播；测试里没有订阅方，
+        // 广播就是一条没人收的发布，只多一个计数器。
         RouteCachePublisher routeCache = new RouteCachePublisher(redis, new SimpleMeterRegistry());
-        // 生效域走"关掉选域池"的那条路：本类的断言是 short_url == https://xy1.test/{code}，
-        // 那它必须钉住一个确定的域。domain_pool 的真实选域由 DomainPolicyLiveTest 单独测（DESIGN 9.5，M3-10）
+        // 生效域关掉选域池：本类断言 short_url == https://xy1.test/{code}，必须钉住一个确定的域。
+        // domain_pool 的真实选域由 DomainPolicyLiveTest 单独测。
         DomainPolicy domains = new DomainPolicy(false, "127.0.0.1", 3307, "root", "", "xy1.test", 30,
                 new SimpleMeterRegistry());
         service = new LinkService(redis, jdbc, pool, checker,
@@ -191,9 +191,10 @@ class LinkServiceLiveTest {
         String event = jdbc.queryForObject(
                 "SELECT event_type FROM outbox WHERE aggregate_id = ? AND tenant_id = ?", String.class, code, TENANT_A);
         assertEquals("LINK_CREATED", event);
+        // 部署中的 admin 每 5s 跑一次补偿，创建时的 status=0 可能已被消费成 1；这里钉的是"不该落到死信"
         Integer pending = jdbc.queryForObject(
                 "SELECT status FROM outbox WHERE aggregate_id = ? AND tenant_id = ?", Integer.class, code, TENANT_A);
-        assertEquals(0, pending, "outbox 初始待投递");
+        assertTrue(pending == 0 || pending == 1, "outbox 只应是待投递或已投递，实际 " + pending);
 
         String cached = redis.opsForValue().get("sl:r:" + code);
         assertEquals(dbNode, readJson(cached), "Redis 路由缓存与 link_route 语义一致（DB JSON 列会被 MySQL 规范化，按树比较）");
@@ -238,8 +239,8 @@ class LinkServiceLiveTest {
     }
 
     /**
-     * M2-11：频控阈值要有真源（short_link 列）并随快照进 link_route 与 Redis 缓存。
-     * jump 只读缓存快照——这个字段不在快照里，链接级阈值就等于没实现（只能吃全局默认）。
+     * 频控阈值的真源是 short_link 列，并随快照进 link_route 与 Redis 缓存；
+     * jump 只读缓存快照——字段不在快照里，链接级阈值就不生效。
      */
     @Test
     void rateLimitPerMinuteRoundTripsThroughColumnRouteAndCache() {
@@ -340,7 +341,7 @@ class LinkServiceLiveTest {
 
     @Test
     void crossShardTenantBothWritable() {
-        // 1001→ds(tenant%2)=xsl_01、1002→xsl_00：两租户各建一码，均可读回
+        // 分片归属：1001→ds(tenant%2)=xsl_01、1002→xsl_00
         Map<String, Object> a = createAndTrack(TENANT_A, req(OK_URL, "multiten01", null, null, null));
         Map<String, Object> b = createAndTrack(TENANT_B, req(OK_URL, "multiten02", null, null, null));
         assertEquals("multiten01", service.get(TENANT_A, "multiten01").get("short_code"));
@@ -363,7 +364,7 @@ class LinkServiceLiveTest {
         assertTrue(node.get("expire_time").isNull(), "null 字段应显式序列化，跳转侧按 key 读取");
     }
 
-    // ---------------- M2-31 route_rule 双轨：编译产物（route_json.rules）+ 行式真源（route_rule） ----------------
+    // ---------------- route_rule 双轨：编译产物（route_json.rules）+ 行式真源（route_rule） ----------------
 
     @Test
     void rulesCompileIntoSortedRouteJsonAndRows() {
@@ -394,8 +395,8 @@ class LinkServiceLiveTest {
 
     @Test
     void nonH5TargetsRoundTripThroughColumns() {
-        // app_scheme 用 scheme_url+fallback_url、wx_urllink 用 scheme_url 位放小程序 path：
-        // 这两类走的是 DDL 新加的列，不落行就等于"M2-33 的中间页拿不到降级目标"
+        // app_scheme 用 scheme_url+fallback_url、wx_urllink 把小程序 path 放 scheme_url 位：
+        // 两类目标都依赖 route_rule 行式真源里的对应列，中间页的降级目标从那里读。
         createAndTrack(TENANT_A, new CreateLinkRequest(OK_URL, "ch-wechat", "cp-autumn", "p-9", "ruletype1",
                 null, null, null, null, List.of(
                 new RouteRule(1, RouteRule.UA_CONTAINER, "eq", "wechat", RouteRule.T_WX_URLLINK,

@@ -23,26 +23,15 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.junit.jupiter.api.Assumptions.assumeTrue;
 
 /**
- * 看板四条只读查询的活体验收（compose ClickHouse @8123，不可达则跳过，M3-05）。
+ * 看板四条只读查询的活体验收（compose ClickHouse @8123，不可达则跳过）。
  *
- * <p>自己往明细里插一批**形状已知**的点击（13 行、13 个不同 ip_hash），再要求四条查询报出同一个已知的数。
- * 这就是"看板与直查一致"那条出口标准在服务层的版本——脚本那层会再测一次端到端。
+ * 自己插一批形状已知的点击（13 行、13 个不同 ip_hash），要求四条查询报出同一批已知的数，
+ * 即"看板与直查一致"在服务层的版本。
  *
- * <p>M4-07 起这批里专门埋了<b>三行分数与位不一致</b>的样本，因为公式改读位之后只有这种行才测得出东西：
- * 全部一致时两套公式给的是同一个数，测试就成了自证。三行是
- * {@code flags=1, score=0}（运维把 rate_over 的分值调成 0，它仍然被拦过 ⇒ 必须算 blocked）、
- * {@code flags=2, score=50}（UA 异常凑出高分但没有 bit0 ⇒ 绝不能算 blocked，也不该算 bot）、
- * {@code flags=7, is_bot=1}（既被拦又被判 bot ⇒ 同时进两档，所以三档相加 > pv）。
- * 期望值一律<b>手算硬编码</b>，不用 SQL 反推——两边引用同一条式子时就测不出公式错了（ITER-M4 §4 那条教训）。
+ * 埋三行分数与位不一致的样本：公式改读位后只有这种行才测得出东西，全一致时两套公式给同一个数就成了自证。
+ * 期望值手算硬编码、不用 SQL 反推，否则两边引用同一条式子测不出公式错。
  *
- * <p><b>这批形状是算过的</b>：旧公式（{@code risk_score >= 25}）在这 13 行上会报 blocked=6 / valid=7，
- * 新公式报 blocked=4 / valid=8——"高分没被拦"那一类给<b>两行</b>才够，因为两套公式只要<b>行数</b>相同，
- * 断言就还是在自证。第一次写完只有一行这样的样本，两套公式都报 4/7（成员不同、基数相同），
- * 测试全绿却什么都没证明；是"把旧公式代回来看会不会红"这一步把它逼出来的。
- *
- * <p>租户用一个撞不上别人的私有数字（而不是 seed 里的 1001）：本机 CH 里躺着历史演示数据，
- * 按 1001 查出来的聚合值不是确定数，断言就会变成"今天有没有别人跑过脚本"的函数。
- * 这与 {@code ClickPipelineLiveTest} 用隔离短码是同一种思路。
+ * 用私有租户数字而非 seed 的 1001：本机 CH 有历史演示数据，按 1001 查出的聚合值不是确定数。
  */
 class StatsServiceLiveTest {
 
@@ -83,8 +72,7 @@ class StatsServiceLiveTest {
         }
         ch.writeBatch(events);
 
-        // 等这批真的可见：async_insert 已经 wait=1，但"POST 返回"与"FINAL 查询读得到"之间仍有毫秒级窗口。
-        // 不等就断言会拿到随机结果（ITER-M3 §4 记过同族教训）。
+        // 等这批真的可见：async_insert 已 wait=1，但"POST 返回"与"FINAL 读得到"之间仍有毫秒级窗口，不等会拿到随机结果
         String from = F.format(LocalDateTime.now().minusSeconds(900));
         String to = F.format(LocalDateTime.now().plusSeconds(120));
         for (int i = 0; i < 20; i++) {
@@ -122,7 +110,7 @@ class StatsServiceLiveTest {
         e.setShortCode(CODE);
         e.setClickId("c-stats-" + i + "-" + CODE);
         e.setClickTime(ts);
-        e.setIpHash("stats-ip-" + CODE + "-" + i);        // 十个各不相同 ⇒ uv 应当正好是 10
+        e.setIpHash("stats-ip-" + CODE + "-" + i);
         e.setUserAgent("Mozilla/5.0 (stats-live-test)");
         e.setReferer("");
         e.setDeviceType(deviceType);
@@ -136,7 +124,7 @@ class StatsServiceLiveTest {
         e.setRiskScore(riskScore);
         e.setRiskFlags(riskFlags);
         e.setIsBot(isBot);
-        // 判定依据的版本也要有值：这一格只测公式，所以给一个固定串（真实链路里它是 ua-…+rs-…）
+        // 判定依据的版本也要有值：只测公式，给一个固定串（真实链路里它是 ua-…+rs-…）
         e.setFeatureVersion("ua-statslive+rs-statslive");
         e.setTenantId(TENANT);
         return e;
@@ -181,12 +169,11 @@ class StatsServiceLiveTest {
         assertEquals(4L, num(totals, "blocked_pv"), "blocked_pv = bit0=1 的四行（旧公式这里会是 5，因为两行 score=50 也被算进来）");
         assertEquals(2L, num(totals, "bot_pv"), "bot_pv = is_bot=1：这一格起它不再恒 0，恒 0 才是需要解释的状态");
         assertEquals(13L, num(totals, "uv"), "十三个不同 ip_hash ⇒ uv 精确等于 13");
-        // 三档相加**大于** pv：那一行 flags=7 同时落在 blocked 与 bot 里（valid 已排除它）。
-        // 这条是 DESIGN 6.4 写死的关系，不是实现巧合：钉住它，页面就不会被画成"相加等于总数"的漏斗。
+        // valid+blocked+bot 大于 pv：flags=7 那行同时落在 blocked 与 bot（valid 已排除它）；
+        // 钉住这关系，页面就不会被画成"相加等于总数"的漏斗。
         assertEquals(14L, num(totals, "valid_pv") + num(totals, "blocked_pv") + num(totals, "bot_pv"),
                 "valid+blocked+bot 应比 pv 多 1（那一行又拦又刷）");
-        // 这条是"样本有没有区分力"的自检：把 M2 那套按分数的旧公式代回同一批数据，它必须给出**不一样**的数。
-        // 没有这一句，本文件的四个数字可能在两套公式下都成立——那就等于没测（第一次写完就是这个状态）。
+        // 自检样本有无区分力：把按分数的旧公式代回同一批数据，必须给出不一样，否则这些数字两套公式都成立等于没测。
         long legacyBlocked = ClickHouseWriter.longOf(ch.scalar(
                 "SELECT countIf(risk_score >= 25) FROM xsl.click_event FINAL WHERE short_code = '" + CODE + "'"));
         long legacyValid = ClickHouseWriter.longOf(ch.scalar(
@@ -261,9 +248,7 @@ class StatsServiceLiveTest {
 
     @Test
     void tenantTimeseriesIsTheOneThatCarriesBuckets() {
-        // 双指标页需要"随时间的走势"。渠道接口给不了（它 GROUP BY 的是渠道不是时间桶），
-        // 页面当初借了那条接口，结果是显示「这个窗口里没有点击」而同窗口确实有 10 击——
-        // 这条断言就是那次浏览器实测之后补的（ITER-M3 §4）
+        // 走势要单独一条接口：渠道接口 GROUP BY 的是渠道不是时间桶，给不了时间序列
         Map<String, Object> data = stats.tenantTimeseries(TENANT, minuteWindow());
         assertEquals(13L, num(child(data, "totals"), "pv"));
         List<Map<?, ?>> series = list(data, "series");

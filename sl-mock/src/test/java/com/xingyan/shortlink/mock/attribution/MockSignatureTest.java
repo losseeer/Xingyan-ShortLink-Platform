@@ -9,7 +9,7 @@ import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
-/** 验签的六种失败与一种通过（DESIGN 7.3 ④）。这层写歪了不会让链路报错，只会让坏请求也能进账。 */
+/** 验签的六种失败与一种通过。这层写歪了不会让链路报错，只会让坏请求也能进账。 */
 class MockSignatureTest {
 
     private static final String KEY = "xy-key-push-mock-001";

@@ -1,36 +1,35 @@
 #!/usr/bin/env bash
-# M4-06 已知形态流量样本生成器（DESIGN 5.3/6.4；M4 落地口径第 6 条：造样本先于验收）。
+# M4-06 已知形态流量样本生成器。
 #
-# 六类形态，每类的期望判定写在下面那张表里，且写成**位**而不是分数（口径第 7 条：分数不参与判定）：
+# 六类形态，每类的期望判定写成位而不是分数（分数不参与判定）：
 #
 #   类          UA                     Referer   来源 IP                期望 risk_flags
 #   wechat      微信容器串             有        TEST-NET 常规段        0
 #   desktop     桌面浏览器串           有        TEST-NET 常规段        0
-#   noreferer   微信容器串             **无**    TEST-NET 常规段        0（referer_absent 默认关；开着应是 4）
+#   noreferer   微信容器串             无        TEST-NET 常规段        0（referer_absent 默认关；开着应是 4）
 #   headless    无头/自动化串          有        TEST-NET 常规段        2（ua_headless 默认开）
 #   burst       桌面串，同一 IP        有        固定一个 IP            前 R 击 0、其余 1（bit0=被频控拦下，响应 429）
 #   idc         微信容器串             有        10.0.0.x（idc 默认段） 0（idc_cidr 默认关；开着应是 8）
 #
-# 为什么默认走**直连 8020/8022 并自带 X-Real-IP**：经 nginx 时来源 IP 一律是入口地址，
+# 为什么默认走直连 8020/8022 并自带 X-Real-IP：经 nginx 时来源 IP 一律是入口地址，
 # "来源 IP 可控"这句就做不到（burst 的"同一个 IP"与 idc 的"机房段"都无从表达）。
-# 这不是绕过安全断言——accept-m2-13 的 C 段已经钉过"经 nginx 时自带 X-Forwarded-For/X-Real-IP 不改变身份"，
-# 伪造只在本机直连这一条路上成立，而这条路正是"我要模拟一个已知来源"所需要的。
-# `--via nginx` 仍然提供（前三类够用），脚本会在投之前把限制说出来。
+# 这不是绕过安全断言：经 nginx 时自带 X-Forwarded-For/X-Real-IP 不改变身份，已由 accept-m2-13 的 C 段断言；
+# 伪造只在本机直连这一条路上成立，而这条路正是"模拟一个已知来源"所需要的。
+# `--via nginx` 仍然提供（前三类够用），投递前会把限制打印出来。
 #
-# 为什么 IP 取 203.0.113.0/24 与 198.51.100.0/24（RFC 5737 文档地址段）：它们不会被当成真实公网访客，
-# 又恰好不落在 idc_cidr 的默认段（10/8、172.16/12、192.168/16）里——所以"idc 那一类是唯一碰到机房位的"
-# 由地址段本身保证，而不是靠运气。
+# IP 取 203.0.113.0/24 与 198.51.100.0/24（RFC 5737 文档地址段）：它们不会被当成真实公网访客，
+# 也不落在 idc_cidr 的默认段（10/8、172.16/12、192.168/16）里——"只有 idc 那一类碰到机房位"由地址段本身保证。
 #
-# 复现性（M4-06 的验收就是这条）：UA 变体、来源 IP、实例轮转全部由 seed 与序号算出来，一次 random 都没有；
-# 所以同一参数跑两次的 **DIST 行应逐字节相同**（短码每次不同，比对时只看 DIST 行）。
+# 复现性：UA 变体、来源 IP、实例轮转全部由 seed 与序号算出，一次 random 都没有；
+# 同一参数跑两次的 DIST 行应逐字节相同（短码每次不同，比对时只看 DIST 行）。
 #
 # 用法：
 #   bash scripts/gen-risk-traffic.sh --count 12 --seed 7
 #   bash scripts/gen-risk-traffic.sh --cleanup m4gen-1792470000-seed7
-#   --hits-out <file>：每击一行 class/序号/HTTP状态/来源IP。加上它是为了让 **event 级**的对账成为可能——
+#   --hits-out <file>：每击一行 class/序号/HTTP状态/来源IP。加上它是为了让 event 级的对账成立——
 #   每一击都带 utm_content=<类>-<序号>，落库后能按这个键把"脚本知道自己收到了什么响应"与
 #   "库里那一行的 risk_flags 到底置了哪几位"join 起来（accept-m4-08 的 0 容差就靠它，
-#   不然只能比"每类几颗"，比不出"这一颗被拦的那一击"）。
+#   否则只能比每一类的位数，比不出具体哪一击被拦）。
 set -uo pipefail
 source "$(dirname "$0")/lib-devenv.sh"
 
@@ -62,13 +61,13 @@ done
 CHQ() { curl -s -m 90 -u "$CH_CRED" 'http://127.0.0.1:8123/' --data-binary "$1" | tr -d '\r'; }
 MY() { $MYSQL_CLI -N -B -e "$1" 2>/dev/null | tr -d '\r'; }
 
-# --- 清理模式：把某个 campaign 造出来的链接、缓存键与明细行收掉（M4-08 跑完用它复位）---
+# --- 清理模式：把某个 campaign 造出来的链接、缓存键与明细行收掉 ---
 if [[ -n "$DO_CLEANUP" ]]; then
-  # 三个坑都在这条查询上，全都倾向"静默清不干净"，所以这里不吞 stderr：
+  # 这条查询有三处会导致"静默清不干净"，所以这里不吞 stderr：
   #   ① 派生表必须有别名（漏了报 1248）；
-  #   ② MySQL 的串是 group_concat，写成 ClickHouse 那套驼峰 groupConcat 会报
-  #      **1046 No database selected**——一条与拼写毫不相关的错，很容易顺着 MY() 的 2>/dev/null 变成 codes=none；
-  #   ③ 空结果与查询失败在"codes=none"这一行上长得一模一样。
+  #   ② MySQL 的函数是 group_concat，写成 ClickHouse 那套驼峰 groupConcat 会报
+  #      1046 No database selected，错误信息和拼写毫不相关；
+  #   ③ 空结果与查询失败在 codes=none 这一行上长得一模一样。
   local_q="SELECT group_concat(ShortC) FROM (
               SELECT DISTINCT short_code AS ShortC FROM xsl_00.short_link WHERE campaign_id='$DO_CLEANUP'
               UNION ALL SELECT DISTINCT short_code AS ShortC FROM xsl_01.short_link WHERE campaign_id='$DO_CLEANUP') t"
@@ -80,9 +79,9 @@ if [[ -n "$DO_CLEANUP" ]]; then
     echo "RESULT gen-risk-traffic cleanup=$DO_CLEANUP codes=none"; exit 0
   fi
   list=${codes//,/ }
-  # 先去尾逗号再包括号：写成 "($(printf "'%s'," $list))" 之后再 ${in%,} 是剥不掉的
-  # （那时串尾是 ")"，% 只剥末尾）——于是 SQL 变成 ('a','b',)，ClickHouse 报错而 >/dev/null 把它吞了，
-  # 清理"成功"返回、明细行一颗不少。这类"清不干净但报告说清了"是本脚本最贵的一种错。
+  # 先去尾逗号再包括号：写成 "($(printf "'%s'," $list))" 之后再 ${in%,} 是剥不掉的（那时串尾是 ")"，% 只剥末尾）
+  # ——于是 SQL 变成 ('a','b',)，ClickHouse 报错又被 >/dev/null 吞掉，清理"成功"返回、明细行一行没删。
+  # "清不干净却报告说清了"是本脚本最该防的一类结果。
   joined=$(printf "'%s'," $list); in="(${joined%,})"
   CHQ "ALTER TABLE xsl.click_event DELETE WHERE short_code IN $in" >/dev/null
   for db in xsl_00 xsl_01; do
@@ -211,9 +210,9 @@ while :; do
 done
 echo "   落地 ${landed_total}/${SENT_TOTAL}（${parts[*]}）"
 
-# DIST 行只报**位计数与总行**，不含短码、不含数组渲染——所以同参数跑两次应当逐字节相同
-# （每击只带一种形态、位互不重叠，所以"按位分别数"与"按 flags 分组"在六类里给的是同一件事，
-#   而 burst 那一类里 bit0 与别位不重叠正好把它分开：被拦的 429 击也只有 bit0）。
+# DIST 行只报位计数与总行，不含短码、不含数组渲染。
+# 每击只带一种形态、位互不重叠，所以"按位分别数"与"按 flags 分组"在六类里给的是同一件事，
+# 而 burst 那一类里 bit0 与别位不重叠正好把它分开：被拦的 429 击也只有 bit0。
 echo "== 分类分布 =="
 for ((j=0; j<${#CLASSES[@]}; j++)); do
   c=${CLASSES[$j]}
@@ -229,6 +228,6 @@ done
 
 echo "RESULT gen-risk-traffic campaign=$CAMPAIGN seed=$SEED count=$COUNT rate_limit=$RATE_LIMIT via=$VIA sent=$SENT_TOTAL landed=$landed_total http_429=$BLOCKED codes=${CODE_DIST#,}"
 echo "   清理这批样本：bash scripts/gen-risk-traffic.sh --cleanup $CAMPAIGN"
-# 没落全就非 0 退出：consumer 停、CH 读不到、口令失效都会走到这里，
-# 而以 0 退出时"没数"与"这一类没有流量"在调用方眼里同形。
+# 没落全就非 0 退出：consumer 停、CH 读不到、口令失效都会走到这里；
+# 以 0 退出时，"没数"和"这一类没有流量"在调用方看来是同一个结果。
 (( landed_total >= SENT_TOTAL )) || { echo "FATAL 落地 $landed_total/$SENT_TOTAL，链路没跑通或读不到明细"; exit 1; }

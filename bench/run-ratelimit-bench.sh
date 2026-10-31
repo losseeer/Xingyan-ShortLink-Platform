@@ -1,22 +1,18 @@
 #!/usr/bin/env bash
-# M2-14：DESIGN 8.1-A 唯一未测项「频控 Lua ≥ 3 万次/s」的基线。
+# M2-14：频控 Lua 脚本自身吞吐的基线，目标阈值见 RL_TARGET。
 #
-# 方法照 8.1-A 写死的口径来：redis-benchmark 跑自定义脚本。脚本正文不是抄的第二份，
-# 是从 sl-jump/src/main/resources/lua/rate_limit_window.lua 原样取来（jump 运行时加载的也是这份），
-# 保证"测的即跑的"。
+# 方法：redis-benchmark 跑自定义脚本，脚本正文从
+# sl-jump/src/main/resources/lua/rate_limit_window.lua 原样取来（jump 运行时加载的同一份）。
 #
-# 两条口径声明（写进报告，别把这条基线读成端到端能力）：
-#   ① benchmark 在 redis 容器内跑 loopback，不含 jump→Redis 的 compose 网络与 Lettuce 客户端开销；
-#      端到端容量看 bench/run-jump-loadcurve.sh（那边频控确实在被测路径上）。
-#   ② -P>1 是流水线，测的是 Redis 单线程事件循环的批量上限；-P 1 才接近"一问一答"的真实等待成本，
-#      所以判定只看 -P 1 的行。
+# 口径：benchmark 在 redis 容器内跑 loopback，不含 jump→Redis 的 compose 网络与 Lettuce 客户端开销，
+# 端到端容量看 bench/run-jump-loadcurve.sh；-P>1 是流水线，判定只看 -P 1 的行。
 source "$(dirname "$0")/lib-bench.sh"
 
 LUA_SRC="$REPO_ROOT/sl-jump/src/main/resources/lua/rate_limit_window.lua"
 LUA_IN=/tmp/xsl-rate-limit-window.lua
-KEYS=${RL_KEYS:-200000}                  # -r 键空间：模拟大量 (code, ip) 组合，避免热键聚堆
+KEYS=${RL_KEYS:-200000}                  # -r 键空间：模拟大量 (code, ip) 组合，避免热键集中
 CONNS=${RL_CONNS:-"1 10 50"}             # 连接数档位
-TARGET=${RL_TARGET:-30000}               # DESIGN 8.1-A 目标：≥3 万次/s
+TARGET=${RL_TARGET:-30000}               # 判定用的目标吞吐（req/s）
 N_PER_CONN=${RL_N_PER_CONN:-30000}
 
 [[ -f "$LUA_SRC" ]] || { echo "找不到频控脚本：$LUA_SRC"; exit 1; }
@@ -24,8 +20,7 @@ $COMPOSE exec -T redis redis-cli ping > /dev/null || { echo "redis 不可达，�
 
 SHA=$(shasum -a 256 "$LUA_SRC" | awk '{print $1}')
 docker cp "$LUA_SRC" xsl-redis-1:"$LUA_IN" > /dev/null
-# 原样送脚本正文（含注释）：jump 侧 DefaultRedisScript 加载的就是这份文件本身，
-# 连注释一起送才和它算出的 SHA 一致——"测的即跑的"包括字节级。
+# 连注释一起送，SHA 才与 jump 侧 DefaultRedisScript 加载的那份一致。
 SCRIPT=$(cat "$LUA_SRC")
 
 REPORT=$(report_new "m2-14-ratelimit-lua")
@@ -48,7 +43,7 @@ for C in $CONNS; do
   OUT=$($COMPOSE exec -T redis redis-benchmark -n "$N" -c "$C" -P 1 -r "$KEYS" \
         eval "$SCRIPT" 1 "sl:rl:bench:$(date +%s):__rand_int__" 1 GET 2>&1)
   QPS=$(echo "$OUT" | awk '/throughput summary/ {print int($3)}')
-  # redis-benchmark 的延迟块是"表头行 + 数值行"两张量，不能用 `avg: X` 那种形式去抠
+  # redis-benchmark 的延迟块是"表头行 + 数值行"两张量，不能用 `avg: X` 这种形式取值
   read -r AVG P99 <<< "$(echo "$OUT" | awk '/^ +avg +min +p50/ {getline v; split(v, a, /[ \t]+/); print a[2], a[6]; exit}')"
   if [[ -z "$QPS" ]]; then
     echo "| $C | $N | 采样失败 | — | — | ❌ 未跑通 |" >> "$REPORT"

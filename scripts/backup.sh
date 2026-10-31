@@ -1,15 +1,13 @@
 #!/usr/bin/env bash
-# M3-09（DESIGN 8.3 第六行「数据丢失」）：产出一份**真能被读回来**的备份。
+# M3-09：产出一份真能被读回来的备份。
 #
-# 这一行此前在文档里的验证方式写的是 `make restore-verify`，而仓库里既没有那个目标、也没有任何
-# 备份脚本——等于「每日备份」只是一句愿望。本脚本负责写，scripts/restore-verify.sh 负责证明读得回：
-# 两半合起来才算数，单独跑哪一半都只是在猜测。
+# 本脚本负责写，scripts/restore-verify.sh 负责证明读得回：两半合起来才算数，单独跑一半只是猜测。
 #
 # 覆盖：MySQL 三个库（字典库 xsl_base + 两个分片库 xsl_00/xsl_01）mysqldump；ClickHouse 两张表
 # （明细 click_event 与聚合 click_stat_minute）BACKUP 到 File，再 `docker cp` 取到宿主机。
-# 刻意不做的事见 DEVELOPMENT_PLAN「M3-09/M3-10 的落地口径」第 7 条：不装 cron、不做异地、不删旧备份。
+# 刻意不做：不装 cron、不做异地、不删旧备份。
 #
-# 口径：备份产物落 deploy/backup/<ts>/（0600 目录、不入库）；口令一律来自 deploy/compose/.env，
+# 备份产物落 deploy/backup/<ts>/（0600 目录、不入库）；口令只从 .env 经 lib-devenv.sh 取，
 # 经容器自己的环境变量传给 mysqldump，命令行与落盘文件里都不出现明文。
 set -uo pipefail
 source "$(dirname "$0")/lib-devenv.sh"
@@ -27,7 +25,7 @@ MY() { $MYSQL_CLI -N -B -e "$1" 2>/dev/null | tr -d '\r'; }
 CHQ() { docker compose -f "$COMPOSE_FILE" exec -T clickhouse clickhouse-client --query "$1" 2>&1 | tr -d '\r'; }
 step() { echo "  → $*"; }
 
-mysql_counts() { # → 每行 "库.表 行数"（清单与竞态检查共用，避免两处各抄一份 SQL）
+mysql_counts() { # → 每行 "库.表 行数"（清单与竞态检查共用同一份 SQL）
   local t
   for t in $(MY "SELECT CONCAT(table_schema,'.',table_name) FROM information_schema.tables
                  WHERE table_schema IN ('xsl_base','xsl_00','xsl_01') AND table_type='BASE TABLE'
@@ -60,9 +58,9 @@ mkdir -p "$DEST/mysql" "$DEST/clickhouse"
 echo "== make backup（$TS）→ ${DEST#$REPO_ROOT/}"
 
 # ---------- 1. MySQL ----------
-# 行数清单在 dump 前后各取一次并要求相等：`--single-transaction` 的快照点就在 mysqldump 启动那一刻，
-# 只有前后两次计数一致，才能确定「备份文件里的行数」是唯一的那一个值。不相等说明当口有写入，
-# 此时写出来的清单会让 restore-verify 的精确相等断言变成一个假故障，所以直接停在这里。
+# 行数清单在 dump 前后各取一次并要求相等：`--single-transaction` 的快照点是 mysqldump 启动那一刻，
+# 前后计数一致才能确定备份文件里的行数唯一。不相等说明期间有写入，直接停在这里：
+# 此时写出的清单会让 restore-verify 的精确相等断言误报。
 step "取备份前快照行数"
 C0="$(mysql_counts)"
 step "mysqldump ${DBS[*]}"
@@ -82,12 +80,11 @@ MYSQL_BYTES=$(wc -c < "$MYSQL_DUMP" | tr -d ' ')
 echo "  mysql dump=${MYSQL_BYTES} bytes  tables=$(printf '%s\n' "$C1" | wc -l | tr -d ' ')"
 
 # ---------- 2. ClickHouse ----------
-# 两张表的"读回来对不对"要用**不同的量**，因为它们的引擎不一样：
+# 两张表的"读回来对不对"要用不同的量，因为它们的引擎不一样：
 #   click_event        ReplacingMergeTree：合并会折叠重复行 ⇒ 行数不是稳定量，只能给区间
-#   click_stat_minute  SummingMergeTree：合并把同键行折叠、指标相加 ⇒ 行数会掉，
-#                      但 sum(pv) 这类指标恒定 ⇒ 聚合值才是这张表的可靠锚点（也正是看板读的东西）
-# 所以清单里明细表记行数区间，聚合表记六项指标的备份前后两个值。BACKUP 不是原子的对照点：
-# consumer 一直在追加，因此一律记语句前/语句后两个数，验证时要求落回区间。
+#   click_stat_minute  SummingMergeTree：合并把同键行折叠、指标相加 ⇒ 行数会掉，但 sum(pv) 这类
+#                      指标恒定 ⇒ 聚合值才是这张表的可靠锚点（也正是看板读的东西）
+# BACKUP 不是原子的对照点：consumer 一直在追加，所以一律记语句前/语句后两个数，验证时要求落回区间。
 step "clickhouse BACKUP → $CH_IN_CTR"
 AGG_CH='sum(pv), sum(bot_pv), sum(wx_pv), sum(douyin_pv), sum(browser_pv), uniq(uv_state)'
 BEFORE_E=$(CHQ "SELECT count() FROM xsl.click_event")

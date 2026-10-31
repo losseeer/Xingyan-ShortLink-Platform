@@ -8,10 +8,12 @@ spring:
     redis:
       host: ${XSL_REDIS_HOST:localhost}
       port: ${XSL_REDIS_PORT:6380}
-      # Redis 里的 sl:tenant:api 是 field=api_key、value=tenant_id 的映射，免密等于免鉴权。
-      # 当前阶段 HMAC 密钥就是这个 api_key 本身（key/secret 分离未做）。
+      # sl:tenant:api 是 field=api_key、value=tenant_id 的映射，而 api_key 当前同时就是 HMAC 密钥，
+      # 免密等于免鉴权。
       password: ${XSL_REDIS_PASSWORD:}
   datasource:
+    # 容器里唯一注册为 bean 的数据源：由 ShardingSphere 驱动读 classpath 下的 sharding.yaml，
+    # 占位符从环境变量取（?placeholder-type=environment）。
     driver-class-name: org.apache.shardingsphere.driver.ShardingSphereDriver
     url: jdbc:shardingsphere:classpath:sharding.yaml?placeholder-type=environment
   jackson:
@@ -28,19 +30,20 @@ xsl:
   link:
     base-domain: ${XSL_LINK_BASE_DOMAIN:xy1.test}
   domain-pool:
-    # 生效域从 xsl_base.domain_pool 里选（DESIGN 9.5，M3-10）：status=0 → weight DESC → domain ASC。
-    # 应急的"人工覆盖"就是把它关掉：一条 XSL_DOMAIN_POOL=false 就让生效域回到上面那个环境变量，不必改数据。
-    # 连接参数沿用分片那一份环境变量（同一个 MySQL 实例，只是不走 ShardingSphere——xsl_base 不分片）。
+    # 生效域从 xsl_base.domain_pool 里选：status=0 → weight DESC → domain ASC。
+    # 应急的人工覆盖就是关掉 enabled：一条 XSL_DOMAIN_POOL=false 让生效域退回上面的 base-domain，不必改数据。
+    # 连接参数复用分片那一份环境变量（同一个 MySQL 实例，只是不走 ShardingSphere——xsl_base 不分片）；
+    # 这条连接刻意不注册成 bean：容器里出现第二个 JdbcOperations，Boot 就会放弃分片主库的 JdbcTemplate。
     enabled: ${XSL_DOMAIN_POOL:true}
     refresh-seconds: ${XSL_DOMAIN_POOL_TTL:30}
   quota-reconcile:
-    # access_limit 的 Redis 权威值 → link_route.access_used 快照（DESIGN 8.4，M2-12）
+    # access_limit 的 Redis 权威值 → link_route.access_used 快照
     enabled: ${XSL_QUOTA_RECONCILE:true}
     interval-ms: ${XSL_QUOTA_RECONCILE_INTERVAL:60000}
     initial-delay-ms: ${XSL_QUOTA_RECONCILE_DELAY:20000}
     chunk: ${XSL_QUOTA_RECONCILE_CHUNK:500}
   outbox-sync:
-    # outbox → link_route + 缓存的补偿（DESIGN 8.4，M3-02）。
+    # outbox → link_route + 缓存的补偿。
     # enabled 只关定时那一半：POST /internal/outbox/replay 任何时候都能手动跑一轮。
     enabled: ${XSL_OUTBOX_SYNC:true}
     interval-ms: ${XSL_OUTBOX_SYNC_INTERVAL:5000}

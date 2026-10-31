@@ -17,7 +17,7 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.junit.jupiter.api.Assumptions.assumeTrue;
 
 /**
- * M1-02 验收：ShardingSphere-JDBC 单实例两库（xsl_00/xsl_01）哈希路由正确性（DESIGN 4.1）。
+ * ShardingSphere-JDBC 单实例两库（xsl_00/xsl_01）哈希路由正确性验证：
  * 依赖本机 compose MySQL，不可达则跳过（不阻塞 CI 语义验证）。
  */
 class ShardingRoutingVerificationTest {

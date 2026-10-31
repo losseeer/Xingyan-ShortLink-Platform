@@ -14,7 +14,7 @@ import static org.junit.jupiter.api.Assertions.assertNotEquals;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
-/** M1-08 确定性用例：&/? 续接、fragment 前插、白名单过滤、禁覆盖、click/trace 生成。 */
+/** 确定性用例：&/? 续接、fragment 前插、白名单过滤、禁覆盖、click/trace 生成。 */
 class AttributionParamMergerTest {
 
     private static final SnowflakeIdGenerator IDS = new SnowflakeIdGenerator();

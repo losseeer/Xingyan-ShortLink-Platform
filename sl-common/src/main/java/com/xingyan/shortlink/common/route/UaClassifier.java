@@ -124,7 +124,7 @@ public final class UaClassifier {
             }
             if (lookup.resolve(key).isEmpty()) {
                 throw new IllegalArgumentException(path + " 的 key '" + f.key() + "' 不在词汇表里（改 UA 串请动 tokens，"
-                        + "新增类别要同时动枚举与 route 条件/统计取值三处，见 DESIGN 4.2）");
+                        + "新增类别要同时动枚举与 route 条件/统计取值三处）");
             }
             if (!seen.add(key)) {
                 throw new IllegalArgumentException(path + " 里 key '" + key + "' 出现两次（谁生效由顺序决定，等于埋雷）");

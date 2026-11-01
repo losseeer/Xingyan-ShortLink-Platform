@@ -13,8 +13,15 @@ MODULES=(sl-gateway sl-admin sl-jump sl-consumer sl-mock)
 if [[ "${1:-}" == "--mvn" ]]; then
   if [[ -z "${JAVA_HOME:-}" || ! -x "${JAVA_HOME}/bin/javac" ]]; then
     # 宿主默认 JAVA_HOME 常是 JDK 8（无 --release 17 支持），必须显式指向 17+
-    export JAVA_HOME=/opt/homebrew/opt/openjdk@21/libexec/openjdk.jdk/Contents/Home
+    # 候选顺序与 Makefile 的探测一致：macOS Homebrew → Linux 发行版 openjdk。
+    for c in /opt/homebrew/opt/openjdk@21/libexec/openjdk.jdk/Contents/Home \
+             /usr/lib/jvm/java-21-openjdk-amd64 /usr/lib/jvm/java-21-openjdk-arm64 \
+             /usr/lib/jvm/java-17-openjdk-amd64 /usr/lib/jvm/java-17-openjdk-arm64; do
+      if [[ -x "$c/bin/javac" ]]; then export JAVA_HOME="$c"; break; fi
+    done
   fi
+  [[ -n "${JAVA_HOME:-}" && -x "${JAVA_HOME}/bin/javac" ]] || {
+    echo "找不到 JDK 21/17：设 JAVA_HOME=/path/to/jdk，或装 openjdk-21-jdk" >&2; exit 1; }
   echo "==> mvn package ($JAVA_HOME)"
   mvn -q -DskipTests package
 fi

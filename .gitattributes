@@ -1,0 +1,4 @@
+# 仓库里的可执行入口（Makefile、scripts/*.sh）一律 LF：
+# Windows 上 Git 默认 core.autocrlf=true 会把它们写成 CRLF，进 WSL/macOS 的 bash 后
+# 一律报 `bad interpreter: /usr/bin/env bash^M`，症状出现在运行期而非提交期。
+* text=auto eol=lf

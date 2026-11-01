@@ -1,9 +1,14 @@
 # Xingyan ShortLink Platform — 工程入口（DESIGN 3.4 / DEVELOPMENT_PLAN 工程约定）
 
 JAVA21_CASK := /opt/homebrew/opt/openjdk@21/libexec/openjdk.jdk/Contents/Home
+# PATH 上的 javac 先解析软链再取 JDK 根：apt 把 javac 放在 /usr/bin 且是指向 /usr/lib/jvm/… 的软链，
+# 直接取 dirname 会得到 /usr（不是 JDK home）。readlink -f 缺失的环境（macOS BSD readlink）给空值，无妨。
+JAVA_FROM_PATH := $(patsubst %/bin/javac,%,$(shell readlink -f "$$(command -v javac)" 2>/dev/null))
 # 按 javac 实存选择 JDK：macOS java_home 找不到目标版本时会回落输出 Applet JRE（无 javac 却 exit 0），
-# 因此候选路径必须逐个 test -x bin/javac。覆盖：make JAVA_HOME=/path/to/jdk verify
-export JAVA_HOME := $(shell for c in "$(JAVA21_CASK)" "$$(/usr/libexec/java_home -v 21 2>/dev/null)" "$$(/usr/libexec/java_home -v 17 2>/dev/null)"; do if test -x "$$c/bin/javac"; then echo "$$c"; break; fi; done)
+# 因此候选路径必须逐个 test -x bin/javac。macOS 走 Homebrew，Linux/WSL 走 openjdk 包路径。
+# 空候选必须跳过：Debian 系 /bin → /usr/bin，空串会拼出 /bin/javac 而被误判为命中。
+# 覆盖：make JAVA_HOME=/path/to/jdk verify
+export JAVA_HOME := $(shell for c in "$(JAVA21_CASK)" "$$(/usr/libexec/java_home -v 21 2>/dev/null)" "$$(/usr/libexec/java_home -v 17 2>/dev/null)" "/usr/lib/jvm/java-21-openjdk-amd64" "/usr/lib/jvm/java-17-openjdk-amd64" "$(JAVA_FROM_PATH)"; do if [ -n "$$c" ] && test -x "$$c/bin/javac"; then echo "$$c"; break; fi; done)
 
 COMPOSE := docker compose -f deploy/compose/docker-compose.yml
 SETTINGS := $(wildcard deploy/maven/settings-aliyun.xml)

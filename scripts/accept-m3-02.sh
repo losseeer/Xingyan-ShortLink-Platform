@@ -103,14 +103,14 @@ put_event() { # put_event <code> <event_type> <route_json 或 任意 payload> <�
 
 FLIPPED=0
 cleanup() {
-  # 被中断时也必须把定时开关复位：上一轮 Ctrl-C/管道截断会把 admin 留在 false 上，
-  # 于是下一轮的 B 节"等定时自己补"永远等不到——那是环境的残留状态，不是产品缺陷（本机实测踩过）。
+  # 定时开关在退出时必须复位：admin 留在 false 上会让下一轮 B 节"等定时自己补"永远等不到
+  # 那是环境的残留状态而不是产品缺陷，本节只在开关确为 true 的前提下判定
   if [[ $FLIPPED -eq 1 ]]; then
     XSL_OUTBOX_SYNC=true $COMPOSE up -d admin >/dev/null 2>&1
   fi
   # 收集短码要用文件，不能用数组：create_link 是在 $(...) 里调用的，命令替换=子 shell，
-  # 子 shell 里的 CODES+=() 改的是副本、父 shell 永远看不见——上一版就是这样，cleanup 静默空跑了 5 轮，
-  # 本机因此留下 42 个 fixture 码（已手工清掉，教训记进 ITER-M3 §4）。
+  # 子 shell 里的 CODES+=() 改的是副本、父 shell 看不见，那样 cleanup 会静默空跑，
+  # 漏删会留下 fixture 码：库里同名码还在，下一轮 create 就 409
   if [[ -s "$CODE_FILE" ]]; then
     local in; in=$(printf "'%s'," $(cat "$CODE_FILE")); in="(${in%,})"
     MY "DELETE FROM xsl_00.short_link WHERE short_code IN $in; DELETE FROM xsl_01.short_link WHERE short_code IN $in;
@@ -119,7 +119,7 @@ cleanup() {
         DELETE FROM xsl_00.outbox WHERE aggregate_id IN $in; DELETE FROM xsl_01.outbox WHERE aggregate_id IN $in;
         DELETE FROM xsl_00.short_code_pool WHERE short_code IN $in; DELETE FROM xsl_01.short_code_pool WHERE short_code IN $in;" >/dev/null
     # 用 for 而不是 `while read … < 文件`：`docker compose exec -T` 会把循环的 stdin 喝干，
-    # 原来这行只删得掉第一个码的键（M3-09 演练的清理段撞上同一个坑，见 drill-8-3.sh 那条注释）。
+    # 逐个删：$CODE_FILE 每行一个码，整串当参数只会处理第一个
     for c in $(cat "$CODE_FILE"); do $RCLI DEL "sl:r:$c" "sl:r:nx:$c" "sl:code:$c" >/dev/null; done
     rm -f "$CODE_FILE"
   fi
@@ -135,9 +135,9 @@ set_sync() { # set_sync <true|false>：改一个环境变量就换掉定时那�
 
 echo "== M3-02 outbox 补偿与缓存失效广播（run=$RUN tag=$TAG）=="
 # 前置探测：两个 jump 实例是否真能收到广播。
-# 上一轮验收里 Redis 被停过（accept-m2-13 的 H 段就是 `docker stop redis`），而订阅恢复实测要 6–18s
-# （2026-10-11 本机两次量过）——那个窗口里发广播必丢，A 段的"3s 内收敛"就成了环境问题而不是产品问题。
-# 先探测再断言：不通就一直等，最多 36s，仍不通就明确报"环境不满足"，别让它伪装成一次回归。
+# Redis 若被前一轮的停服测试打停过，订阅恢复要几秒；那个窗口里发的广播必丢，
+# A 段"3s 内收敛"于是会被读成产品问题而不是环境问题。
+# 先探测再断言：不通就一直等，最多 36s，仍不通就明确报"环境不满足"，不把它算成一次回归。
 num_gt() { awk -v a="$1" -v b="$2" 'BEGIN{print (a+0>b+0)?1:0}'; }
 P1=$(metric "$J1" xsl_jump_route_evict_total); P2=$(metric "$J2" xsl_jump_route_evict_total)
 probed=0
@@ -155,7 +155,7 @@ if [[ $probed -ne 1 ]]; then
   exit 1
 fi
 note "前置探测通过：第 $i 次探测起两个实例都能收到广播（约 $((i*3))s）"
-# 前置：定时必须是开着的——B 节要靠它自己补。上一轮被中断时没复位就先到这里停住，别让 B 假失败。
+# 前置：定时开关必须是 true，B 节要靠它自己补；不满足就停在这里报"环境不满足"，不让 B 假失败。
 if [[ "$(docker exec xsl-admin-1 printenv XSL_OUTBOX_SYNC 2>/dev/null)" != "true" ]]; then
   echo "FATAL admin 容器的 XSL_OUTBOX_SYNC 不是 true（定时被上一轮验收关掉了？）"
   echo "      先复位：XSL_OUTBOX_SYNC=true docker compose -f deploy/compose/docker-compose.yml up -d admin"

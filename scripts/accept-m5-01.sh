@@ -216,7 +216,7 @@ OV=$(python3 "$PY" overlap "/tmp/m501-ch.$RUN.txt" "/tmp/m501-mock.$RUN.txt")
 truthy "F-overlap-not-double-counted" "$( [[ "${OV%%|*}" == yes ]] && echo 1 || echo 0 )" "${OV#*|}"
 # 台账按窗口范围取，不按 attribution_stat.batch_id 反查：桶被后一轮覆盖之后 stat 里留的是最后那一批的 id，
 # 前一批已经从桶上消失，反查会得到"批次数 == 桶数"这种不成立的相等。
-# 下界取 FIRST-3（= 回看长度）：再早的批次不可能覆盖本次流量，上一轮 p-m501-* 的台账也已在各自 cleanup 里删掉。
+# 下界取 FIRST-3（= 回看长度）：再早的批次不可能覆盖本次流量，之前几次 p-m501-* 的台账也已在各自 cleanup 里删掉。
 RANGE="tenant_id=$TENANT AND item_count > 0 AND window_from >= '$FIRST_MIN' - INTERVAL 3 MINUTE AND window_from <= '$LAST_MIN'"
 BATCH_N=$(MY "SELECT count(*) FROM xsl_mock.attribution_batch WHERE $RANGE;" | head -1)
 PUSHED=$(MY "SELECT COALESCE(sum(item_count),0) FROM xsl_mock.attribution_batch WHERE $RANGE;" | head -1)

@@ -1,18 +1,17 @@
 #!/usr/bin/env bash
-# M5-06 验收（字典快照的刷新不再持锁做 IO；DESIGN 5.3/8.4，外部评审 F12）。
+# M5-06 验收（字典快照的刷新不再持锁做 IO）。
 #
-# 缺陷的形状：RiskRuleSource / UaFeatureSource 的 reload() 原来是 `synchronized`，里面查 MySQL。
-# 于是每 30 秒（或每次失效广播）有<b>一个请求线程替全实例去读库，其余请求线程排在监视器上等它</b>。
-# 库正常时没人看得出来（几毫秒）；库一慢就是一次全实例的延迟尖刺。
-# 修法：换成可跳过的锁——抢到锁的那次付代价，别人直接拿旧快照走人（宁可旧一分钟）。
+# 契约形状：RiskRuleSource / UaFeatureSource 的 reload() 不持锁做 IO——
+# 每 30 秒（或每次失效广播）最多一个请求线程去读库，其余线程拿旧快照直接返回（宁可旧一分钟）。
+# 库正常时看不出来；库一慢，持锁刷新就变成全实例的延迟尖刺。
 #
 # 怎么把"慢"量出来：`docker pause` 把 MySQL 冻住（TCP 还连着、就是不回包）。
-# 这是 M5-02 定的手法——**不能**用 `docker network disconnect`，那会连带丢掉 compose 的服务别名，
-# 把环境伪装成"恢复不了"。冻结期间字典刷新要等驱动的 socketTimeout（jump 侧 1500ms）才失败。
+# 不能用 `docker network disconnect`：那会连带丢掉 compose 的服务别名，把环境弄成"恢复不了"。
+# 冻结期间字典刷新要等驱动的 socketTimeout（jump 侧 1500ms）才失败。
 #
-# 三段都要成立才算修好，而不是把刷新悄悄关掉：
+# 三段都要成立，而不是把刷新悄悄关掉：
 #   B1 并发 20 击里最多 2 击慢（两台字典各一个锁持有者），其余必须 <500ms
-#   B2 contended 计数必须 >0 —— 少了它，"快"也可能是"根本没发生刷新"
+#   B2 contended 这一位必须被读到（值可以是 0，理由见 B 段注释）——否则"快"也可能是"根本没发生刷新"
 #   C  解冻后 stale/fresh 计数动过（证明那次抢锁的请求真的去读了库并失败/成功），
 #      并且后续请求恢复正常耗时（语义还是"读时刷新 + 广播加速"）
 # 前置：make images && make up。跑之前会先做 A 段基线（健康库下的同样 20 击）作为对照。
@@ -61,8 +60,8 @@ cleanup() {
 trap cleanup EXIT
 
 burst() { # burst <标签> <文件名后缀>：并发 CONC 击直连 jump-1（每击换一个来源 IP 以避开频控）
-  # 汇总走 stderr——命令替换会吃掉 stdout，之前把 note 打在 stdout 里，
-  # 结果"最慢多少毫秒"这类关键数字全被 $(burst …) 吞进变量里看不见（M5-01 的 ATTEMPTS 同一课）。
+  # 汇总走 stderr：命令替换会吃掉 stdout，
+  # 打在 stdout 上的"最慢多少毫秒"这类关键数字会全被 $(burst …) 吞进变量里看不见。
   local tag=$1 suffix=$2 out="/tmp/m506-sample.$RUN.$2.txt"
   : > "$out"
   local i
@@ -110,15 +109,13 @@ sleep 1
 RES=$(burst "B 冻结期间" b)
 SLOW=$(printf '%s' "$RES" | awk '{print $1}'); P50=$(printf '%s' "$RES" | awk '{print $2}'); MAXMS=$(printf '%s' "$RES" | awk '{print $3}')
 CONT1=$(metric xsl_jump_risk_snapshot_total 'result="contended"')
-# 判 p50 而不是判"有几击慢"：修复后只有锁持有者等库，绝大多数请求不该受影响；
-# 修复前 20 击整批排在监视器上，中位数直接跳到秒级（基线是 20ms 档）。
+# 判 p50 而不是判"有几击慢"：只有锁持有者等库，绝大多数请求不该受影响；
+# 整批排在监视器上时中位数会跳到秒级（基线是 20ms 档）。
 truthy "B1 冻结期间的中位数仍在基线量级（≤500ms）——只有锁持有者该等库，不是整批" \
         "$( [[ ${P50:-99999} -le SLOW_MS ]] && echo 1 || echo 0 )" "p50=${P50}ms（基线 ${BASE_P50}ms）、最慢 ${MAXMS}ms、>$SLOW_MS 的 $SLOW 击"
-# 注意"2"这个上限是怎么来的：修复前 20 击会**整批**排队到 socketTimeout，所以这条断言在旧代码上必红。
-# 这一位**存在**就是断言点，不要求它涨：能走到 tryLock 的窗口本来就是微秒级——
+# contended 这一位存在就是断言点，不要求它涨：能走到 tryLock 的窗口本来就是微秒级——
 # doReload() 在查库之前就把 nextLoadAt 置到未来，后到的请求在 snapshot() 的 TTL 判断处短路了。
-# 这正是"评审说其余请求整批排在监视器上"实测不成立的原因（M5-06 的结论），
-# 而按项目自己的规矩（DESIGN 8.5：写进文档的指标名必须被读到过一次），它得在这里被读到。
+# 所以"其余请求整批排在监视器上等库"这个判断不成立；而写进文档的指标名必须被读到过一次，它得在这里被读到。
 CONT_PRESENT=$(curl -s -m 5 "$J1/actuator/prometheus" | grep -c 'xsl_jump_risk_snapshot_total{.*result="contended"' || true)
 truthy "B2 contended 这一位在指标上存在且被读到过（值可以是 0，理由见脚本注释）" \
         "$( [[ ${CONT_PRESENT:-0} -ge 1 ]] && echo 1 || echo 0 )" "读到 $CONT_PRESENT 条 contended 序列（计数 ${CONT0}→${CONT1}）"
@@ -126,8 +123,8 @@ truthy "B2 contended 这一位在指标上存在且被读到过（值可以是 0
 # ---------------- C 解冻之后一切照常 ----------------
 echo "-- C 解冻，并确认刷新语义没被改成「只读缓存」"
 docker unpause xsl-mysql-1 >/dev/null; note "docker unpause @ $(date +%T)"
-# 收尾必须等到 MySQL 真能答话：解冻之后应用侧池里那批僵尸连接要一次次失败才被标断（M5-02 量过），
-# 不等就是把下一支脚本推进这个窗口——今天 accept-m5-05 就是这么红了 9 条的。
+# 收尾必须等到 MySQL 真能答话：解冻之后池里那批僵尸连接要一次次失败才被标断，
+# 不等就是把下一支脚本推进这个窗口（accept-m5-05 的前置闸门防的就是它）。
 waited=0
 while [[ $(MY "SELECT 1") != "1" && $waited -lt 60 ]]; do sleep 2; waited=$((waited + 2)); done
 note "解冻后等 MySQL 重新答话：${waited}s"
@@ -138,10 +135,10 @@ truthy "C1 冻结期间确实去读过库（stale 或 fresh 至少动过一位�
         "stale ${STALE0}→${STALE1}、fresh 合计 $FRESH1"
 AFTER=$(burst "C 解冻后" c)
 truthy "C2 恢复后中位数回到基线水平" "$( [[ $(printf '%s' "$AFTER" | awk '{print ($2+0<=200)?1:0}') == 1 ]] && echo 1 || echo 0 )" "$(printf '%s' "$AFTER" | awk '{print "p50="$2"ms max="$3"ms"}')"
-# 「读时刷新 + 广播加速」这条语义不能被这次改动弄坏：广播之后**下一击**必须真去读一次库。
-# 两个坑都在这段里踩过：① 只发广播不打分击——刷新是"读时"发生的，光等 1 秒永远不会动（第一版就是这么红的）；
-# ② 只判 fresh：解冻之后池里那条连接是僵尸，第一次刷新往往先失败(stale)、被标断之后第二次才成功(fresh)，
-#    这是 M5-02 量过的形态，所以判据用 fresh+stale，并用有界重试把"订阅还没收到"与"没生效"分开。
+# 「读时刷新 + 广播加速」这条语义不能被改坏：广播之后下一击必须真去读一次库。
+# ① 只发广播不打分击：刷新是"读时"发生的，光等 1 秒计数永远不会动；
+# ② 只判 fresh：解冻后池里那条连接是僵尸，第一次刷新往往先失败(stale)、标断之后第二次才成功(fresh)，
+#    所以判据用 fresh+stale，并用有界重试把"订阅还没收到"与"没生效"分开。
 V0=$(metric xsl_jump_ua_snapshot_total 'result="fresh"')
 tries=0; RECV=0; FRESH2=$FRESH1; STALE2=$STALE1
 while [[ $tries -lt 5 ]]; do

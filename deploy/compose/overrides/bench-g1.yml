@@ -3,7 +3,7 @@
 # 用法（不污染默认配置，用完可 down 或继续叠加）：
 #   docker compose -f deploy/compose/docker-compose.yml -f deploy/compose/overrides/bench-g1.yml up -d jump-1 jump-2
 # 镜像默认是 `-XX:MaxRAMPercentage=55 -XX:+UseSerialGC`（见 deploy/docker/Dockerfile.app）；
-# SerialGC 的 major 停顿直接进 P99 尾部，这份 G1 叠加用来判定默认值该不该换。
+# SerialGC 的 major 停顿直接进 P99 尾部；这份叠加是同一镜像的对照档，用来判断默认值是否该换成 G1。
 services:
   jump-1:
     mem_limit: 768m

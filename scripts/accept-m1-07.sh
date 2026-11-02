@@ -34,7 +34,7 @@ insert_route() { # insert_route <code> <json>
   local db=$(phys_db "$1")
   $MYSQL -e "INSERT INTO $db.link_route (short_code, route_json, version) VALUES ('$1', CAST('$2' AS JSON), 1)
              ON DUPLICATE KEY UPDATE route_json=VALUES(route_json);" > /dev/null 2>&1
-  # 短码必须 ≤12 字符（列宽），插不进去立即失败而不是伪装成 404
+  # 短码必须 ≤12 字符（列宽），插不进去要立即失败，不能被读成 404
   local n=$($MYSQL -N -e "SELECT COUNT(*) FROM $db.link_route WHERE short_code='$1';" 2>/dev/null | tail -1)
   [[ "$n" == "1" ]] || { echo "fixture 落库失败: $1 → $db (count=$n)"; exit 1; }
   echo "$db"

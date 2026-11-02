@@ -1,15 +1,15 @@
 #!/usr/bin/env bash
-# M3-03 验收（归因回传 + mock 宣发平台，DESIGN 6.3-3 / 7.3）：
+# M3-03 验收（归因回传 + mock 宣发平台）：
 #   A. 端到端闭环：真点击 → ClickHouse 明细 → 回传 → mock 台账与桶值 == 同窗口明细现算值（pv/uv/valid_pv/bot_pv）
 #   B. 幂等：同一轮再推一次 → 同 batch_id 被判重复、桶值不重复计入、times_received 记下吸收次数
-#   C. 校验和：脚本按 DESIGN 7.3 的算法**独立**造一个自洽批次（顺带钉住 Java 两端没跑偏）；篡改 pv → 400 且台账不留行
+#   C. 校验和：脚本独立造一个自洽批次（顺带钉住 Java 两端没跑偏）；篡改 pv → 400 且台账不留行
 #   D. 身份：错签 / 越窗时间戳 / 冒充别的租户 / 没有签名头 → 401 / 401 / 403 / 401
 #   E. 迟到吸收：往 CH 插一条落在"已推过的那一分钟"的迟到点击 → 内容变全 → 新 batch_id 覆盖旧值（不是被幂等丢掉）
-#   F. 取数代价实测（ITER-M3 §3 的数字）：ClickHouse 自己的 read_rows/read_bytes/elapsed + 服务自报 query_millis
+#   F. 取数代价：ClickHouse 自己的 read_rows/read_bytes/elapsed + 服务自报 query_millis
 #   G. 开关透传与定时本身：XSL_PUSH_ENABLED=false 时定时不投；复位后 ≤90s 内跑过一轮（xsl_push_seconds_count>0）
 # 前置：make images && make up && make db-init（xsl_mock 的两张表来自 init/mysql/03-mock-schema.sql）。
 # 口径：A–F 在"定时关闭"的窗口里跑，并把回看拉到 10 个分钟（E 的迟到才不会因时间推移落圈外）；
-#       短码与批次号一律记在**文件**里——命令替换是子 shell，数组在那边加不回来（ITER-M3 §4 记过）；
+#       短码与批次号一律记在文件里——命令替换是子 shell，数组在那边加不回来；
 #       所有断言都先取值再 check，不写三层嵌套引号（macOS 的 bash 3.2 会解析错位）。
 set -uo pipefail
 source "$(dirname "$0")/lib-devenv.sh"   # 口令从 deploy/compose/.env 注入，脚本里不写明文
@@ -20,9 +20,9 @@ ADMIN="${ADMIN_DIRECT:-http://localhost:8030}"
 CONSUMER="${CONSUMER_DIRECT:-http://localhost:8040}"
 MOCK="${MOCK_DIRECT:-http://localhost:8050}"
 PUSH_PATH="/mock/attribution/batches"
-PUSH_KEY="${XSL_PUSH_API_KEY:-xy-key-push-mock-001}"   # 设计内的演示密钥（DESIGN 9.4），不是环境凭据
+PUSH_KEY="${XSL_PUSH_API_KEY:-xy-key-push-mock-001}"   # 演示用的固定密钥，不是环境凭据
 TENANT=1001
-RCLI="$COMPOSE exec -T redis redis-cli"   # 与 m3-02 一样由脚本自己定义：lib-devenv 只给 mysql/clickhouse 那两个
+RCLI="$COMPOSE exec -T redis redis-cli"   # lib-devenv 只给 mysql/clickhouse 那两个，清理要用到第三个
 RUN=$(date +%s)
 CP="p-m303-$RUN"          # campaign 用唯一串：桶值定位与清理都靠它
 CH="c-m303-$RUN"
@@ -44,18 +44,18 @@ CH_SUMMARY() {
   curl -s -u "$CH_CRED" "http://127.0.0.1:8123/?wait_end_of_query=1" -D /tmp/m303-h.txt -o /tmp/m303-r.txt --data-binary "$1"
   grep -i '^X-ClickHouse-Summary' /tmp/m303-h.txt | tr -d '\r' | sed 's/^[^:]*: //'
 }
-jf() { printf '%s' "$1" | sed -n "s/.*\"$2\":\([0-9-]*\).*/\1/p"; }     # 整数（不嵌 python：M3-01 的引号教训）
+jf() { printf '%s' "$1" | sed -n "s/.*\"$2\":\([0-9-]*\).*/\1/p"; }     # 整数（不嵌 python：嵌套引号在 bash 3.2 里会解析错位）
 sum_field() { printf '%s' "$1" | sed -n "s/.*\"$2\":\"\\([0-9]*\\)\".*/\1/p"; }
 metric() { # metric <base-url> <指标名> [标签子串]
-  # 名称后面可以是结尾（无标签的指标 $1 就是光秃秃的名字）、一个空格或 { ——
-  # 少了"结尾"这一支，xsl_push_seconds_count 这种无标签指标会永远读成 0（本机踩过）。
+  # 名称后面可以是结尾（无标签的指标 $1 就是光秃秃的名字）、一个空格或 {；
+  # 少了"结尾"这一支，xsl_push_seconds_count 这种无标签指标会永远读成 0。
   local v
   v=$(curl -s -m 5 "$1/actuator/prometheus" \
       | awk -v n="$2" -v l="${3:-}" '$1 ~ ("^" n "($|[[:space:]]|\\{)") && (l == "" || index($1,l)>0) {print $2; exit}')
   echo "${v:-0}"
 }
 
-sign() { # sign <secret> <method> <path> <ts> <nonce> <body> → hex hmac-sha256（与 accept-m1-04 同一份写法）
+sign() { # sign <secret> <method> <path> <ts> <nonce> <body> → hex hmac-sha256
   python3 - "$@" <<'PYSIGN'
 import sys, hmac, hashlib
 secret, method, path, ts, nonce, body = sys.argv[1:7]
@@ -124,9 +124,9 @@ set_push() { # set_push <enabled> <lookback>：改环境变量重启 consumer（
 }
 
 cleanup() {
-  set +u   # 收尾要跑完：中途一个未定义变量就 exit，等于前面所有断言的证据都留在校库里
-  # 被中断也必须把定时开关复位，否则下一轮的"关闭定时"根本不是它以为的那样（ITER-M3 §4 那条教训）
-  XSL_PUSH_ENABLED=true XSL_PUSH_LOOKBACK=6 $COMPOSE up -d consumer >/dev/null 2>&1   # 6 = 接缝下限（M5-01），别把 3 留在复位里
+  set +u   # 收尾要跑完：中途一个未定义变量就 exit，前面所有断言的证据就断了
+  # 被中断也必须把定时开关复位，否则下一轮的"关闭定时"根本不是它以为的那样
+  XSL_PUSH_ENABLED=true XSL_PUSH_LOOKBACK=6 $COMPOSE up -d consumer >/dev/null 2>&1   # 6 = 跨轮接缝的下限，别把 3 留在复位里
   if [[ -s "$CODE_FILE" ]]; then
     local codes in
     codes=$(cat "$CODE_FILE"); in=$(printf "'%s'," $codes); in="(${in%,})"
@@ -138,8 +138,8 @@ cleanup() {
     for c in $codes; do $RCLI DEL "sl:r:$c" "sl:code:$c" >/dev/null; done
     CHQ "ALTER TABLE xsl.click_event DELETE WHERE short_code IN $in" >/dev/null   # 明细沿用既有测试的 mutation 清法
   fi
-  # mock 侧要按 campaign 前缀扫，不能只删"本轮那一串"：前几轮失败/中断时留下的行会一直挂在台账里，
-  # 让下一次看 mock 的人分不清哪是本轮证据、哪是历史垃圾（本轮实测就攒出了 9 个孤儿批次）。
+  # mock 侧要按 campaign 前缀扫，不能只删"本轮那一串"：失败或中断时留下的行会一直挂在台账里，
+  # 让下一次看 mock 的人分不清哪条是本轮证据。
   local seen ids
   seen=$(MY "SELECT DISTINCT batch_id FROM xsl_mock.attribution_stat WHERE campaign_id LIKE 'p-m303-%';")
   ids="$(printf '%s\n%s' "$seen" "$( [[ -s "$BATCH_FILE" ]] && cat "$BATCH_FILE" )")"
@@ -156,8 +156,8 @@ trap cleanup EXIT
 echo "== M3-03 归因回传（run=$RUN campaign=$CP）=="
 HEALTH=$(curl -s -m 5 "$MOCK/actuator/health")
 truthy "P0-mock-up" "$( [[ "$HEALTH" == *'"status":"UP"'* ]] && echo 1 || echo 0 )" "mock 宣发平台健康"
-# 按**表名**要这两张，而不是数"库里一共几张表"：M3-04 给 xsl_mock 加了 mock_order 之后，
-# 写死 2 的旧断言会 FATAL 在"P0"上——而 P0 报的是"表还没建"，方向完全错。
+# 按表名要这两张，而不是数"库里一共几张表"：xsl_mock 后来加了 mock_order，
+# 数总数的断言会 FATAL 在"P0"上，报出来的却是"表还没建"，方向完全错。
 # 本脚本只用到 attribution_batch / attribution_stat，将来再多表也不该把它拦下来。
 T_TABLES=$(MY "SELECT count(*) FROM information_schema.tables WHERE table_schema='xsl_mock' AND table_name IN ('attribution_batch','attribution_stat');" | head -1)
 if [[ "${T_TABLES:-0}" != "2" ]]; then echo "FATAL xsl_mock 缺回传要用的表（attribution_batch/attribution_stat 当前 $T_TABLES 张）：先 make db-init"; exit 1; fi
@@ -212,8 +212,8 @@ note "times_received 就是「幂等吸收了几次」的观测点；桶上只�
 
 # ---------------- C. 校验和 ----------------
 echo "-- C 校验和：接收端重算，不信发送端"
-# 按 DESIGN 7.3 的算法在脚本里独立造一个自洽批次（规范化串 = campaign|channel|分钟epochUTC|pv|uv|valid|bot，行间逗号）。
-# 独立算有两层意义：接收端确实在重算而不是照抄发送端给的串；Java 两端与文档没跑偏。
+# 在脚本里独立造一个自洽批次（规范化串 = campaign|channel|分钟epochUTC|pv|uv|valid|bot，行间逗号）。
+# 独立算有两层意义：接收端确实在重算而不是照抄发送端给的串；Java 两端没跑偏。
 # 批次号由内容算出来，所以窗口与 items 都在脚本里定——不能借用真实链路那个 id（它盖的是整个窗口的所有桶）。
 CP="$CP" CHN="$CH" MIN="$MINUTE" PV=12 UV="$CH_UV" VA=12 BO=0 TEN="$TENANT" python3 - > "$SYN_FILE" <<'PYSYN'
 import os, json, hashlib, datetime
@@ -291,11 +291,11 @@ note "旧批次留在台账里（那是那一刻的真实值），桶上只保�
 
 # ---------------- F. 取数代价 ----------------
 echo "-- F 每轮扫明细到底多贵（ITER-M3 §3 的数字从这里读）"
-# 窗口两端由**本轮自己种下的那一分钟**推出，不用 CH 的 now()。两个理由都是"M5 的接缝"这一族：
+# 窗口两端由本轮自己种下的那一分钟推出，不用 CH 的 now()。两个理由：
 #   ① 两把时钟：CH 的会话时区是 UTC，而 click_time 存的是点击侧墙上时钟（03-mock-schema.sql 注释写着这条），
 #      拿 now() 定窗等于把窗口挪到 8 小时之前——那里通常什么都没有；
 #   ② A→E 中间要等分钟关闭（最多 65s）再等迟到一击，轮到 F 时"最近十分钟"往往已经不含本轮的数。
-# 两种情况下面那条 read_rows≥1 判的都是"几点跑的脚本"，而不是"链路对不对"（M5-01 复跑时它就是这么红的）。
+# 两种情况下 read_rows≥1 判的都是"几点跑的脚本"，而不是"链路对不对"。
 OUR_MINUTE=${MINUTE:-$(CHQ "SELECT toStartOfMinute(max(click_time)) FROM xsl.click_event WHERE short_code='$CODE'")}
 FROM_TS=$(minute_shift "$OUR_MINUTE" -5)
 TO_TS=$(minute_shift "$OUR_MINUTE" 5)

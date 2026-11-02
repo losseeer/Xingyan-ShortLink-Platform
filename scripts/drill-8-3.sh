@@ -1,17 +1,17 @@
 #!/usr/bin/env bash
-# M3-09 降级演练（DESIGN 8.3 全表六行；M3 出口标准第三条「每条降级预案有一次实测记录」）
+# M3-09 降级演练（六行降级预案，每行都要有一次可复读的运行记录）
 #
 #   J 应用容器崩溃   docker kill 一个 jump 实例：期间照常打流量，断零 5xx 与恢复秒数
 #   C ClickHouse 挂  五条 stats 必须 503（不是「这个窗口没有点击」）+ consumer 不提交 offset ⇒ 恢复后一行不少
 #   K Kafka 挂       跳转照常 302、事件落 WAL；恢复后重放，明细行数 == 发出的点击数（不重不丢）
 #   R Redis 挂       跳转不跌零（回源 DB）+ 频控退化为进程内计数；恢复后先探测到广播、再断依赖广播的项
-#   M MySQL 挂       热码仍 302、POST /links 失败得可见、stats 仍可读（DESIGN 3.3 那句的三条支撑）
+#   M MySQL 挂       热码仍 302、POST /links 失败得可见、stats 仍可读
 #   B 数据丢失       make backup → make restore-verify（备份文件真能读回来）
 #
-# 三条纪律（DEVELOPMENT_PLAN「M3-09 落地口径」1/2/6 条）：
-#   1. 断言的是**行为**，不是「容器停了」：每行都在停的那一刻继续打流量，看成功率与错误码分布。
+# 三条纪律：
+#   1. 断言的是行为，不是「容器停了」：每行都在停的那一刻继续打流量，看成功率与错误码分布。
 #   2. 顺序按影响面从小到大；Redis 停过之后，任何依赖广播的断言必须排在「探测到两实例都收到」之后
-#      （订阅恢复实测 12–18s，那个窗口里发的广播真的会丢——不探测就会把环境窗口读成一次产品回归）。
+#      （订阅恢复要一段时间，那个窗口里发的广播真的会丢——不探测就会把环境窗口读成一次产品回归）。
 #   3. 恢复耗时一律记数，不写「很快」：每行一个 stop→达标 的秒数，原始计数追加进 bench/reports/（只增不改）。
 #
 # 会真实停机每行 10–40s，只动 xsl-* 容器；跑完复位全栈并按本次 fixture 清理。
@@ -39,7 +39,7 @@ WAL_1="$REPO_ROOT/deploy/compose/data/jump-wal/jump-1"
 WAL_2="$REPO_ROOT/deploy/compose/data/jump-wal/jump-2"
 CODES="/tmp/d83-codes.$RUN.txt"; : > "$CODES"
 RAW="/tmp/d83-raw.$RUN.txt";   : > "$RAW"    # 原始计数，原样贴进存档
-ROWS="/tmp/d83-rows.$RUN.md";  : > "$ROWS"   # 8.3 表格的六个数据行
+ROWS="/tmp/d83-rows.$RUN.md";  : > "$ROWS"   # 降级表格的六个数据行
 pass=0; fail=0
 
 check() { if [[ "$2" == "$3" ]]; then echo "PASS $1 ($3)"; ((pass++)); else echo "FAIL $1 expect=$2 actual=$3"; ((fail++)); fi; }
@@ -53,7 +53,7 @@ row()  { printf '| %s |\n' "$*" >> "$ROWS"; }
 MY() { $MYSQL_CLI -N -B -e "$1" 2>/dev/null | tr -d '\r'; }
 CHQ() { curl -s -m 90 -u "$CH_CRED" 'http://127.0.0.1:8123/' --data-binary "$1" | tr -d '\r'; }
 # 计数一律按 short_code 而不是 campaign_id：short_code 是 click_event 的排序键前缀，
-# campaign_id 上没有索引，48M 行的表每查一次都要全扫（这个循环是每 3 秒查一次直到达标）。
+# campaign_id 上没有索引，大表每查一次都要全扫（这个循环是每 3 秒查一次直到达标）。
 events() { CHQ "SELECT count() FROM xsl.click_event FINAL WHERE short_code = '$1'"; }
 metric() { # metric <base-url> <指标名> [标签子串] → 数值（取不到当 0，别让空值把算术炸掉）
   local v
@@ -113,8 +113,8 @@ stats_codes() { # stats_codes <短码> <campaign> → 五条只读接口的状�
 
 echo "== DESIGN 8.3 降级演练（run=$RUN tag=$TAG，段：$SECTIONS）=="
 docker ps --format '{{.Names}}' | grep -q '^xsl-nginx-1$' || { echo "FATAL xsl 栈没起来（先 make up）"; exit 1; }
-# 本项目的口径是不改宿主 /etc/hosts：三个域全靠 curl --resolve 打到 127.0.0.1（accept-m1-10 同源做法）。
-# 这里只要「nginx 有回话」，不看码：/healthz 这个路径本来就没配（实测 404），拿 000 才当不可达。
+# 口径是不改宿主 /etc/hosts：三个域全靠 curl --resolve 打到 127.0.0.1。
+# 这里只要「nginx 有回话」，不看码：/healthz 这个路径本来就没配（404），拿到 000 才当不可达。
 HC=$(code_of "${RESOLVE[@]}" "$ORIGIN/healthz")
 [[ "$HC" != "000" ]] || { echo "FATAL nginx :$PORT 不可达"; exit 1; }
 note "nginx :$PORT 可达（/healthz 未配置，返回 $HC）"
@@ -125,8 +125,8 @@ note "nginx :$PORT 可达（/healthz 未配置，返回 $HC）"
 if [[ " $SECTIONS " == *" J "* ]]; then
 echo "-- J 应用容器崩溃：8.3 那行写的是「compose restart: always」，那就得看它到底什么时候成立（第 5 行）"
 CJ=$(create_link J show/J)
-# J-a 人为摘除 与 J-b 进程自己死，在 Docker 里**不是**同一条路径，而 8.3 那格只写了「崩溃」：
-# `docker kill` 会把容器标成 user-stopped，restart: always 对它不生效（本轮实测到的），
+# J-a 人为摘除 与 J-b 进程自己死，在 Docker 里不是同一条路径，而演练表那一行只写了「崩溃」：
+# `docker kill` 会把容器标成 user-stopped，restart: always 对它不生效，
 # 只有进程自己死（崩溃、OOM）才走自动重启。分开测，否则文档那句「+ healthcheck」是空的。
 docker kill xsl-jump-1-1 >/dev/null 2>&1; note "J-a docker kill xsl-jump-1-1 @ $(date +%T)"
 sleep 20
@@ -137,12 +137,12 @@ note "J-a 人为 kill 后 20s：$JA_SELF —— 这一格是运维事实，不�
 [[ "$JA_STATE" == "running" ]] || docker start xsl-jump-1-1 >/dev/null 2>&1
 UPA=$(start_and_wait xsl-jump-1-1 90); note "J-a 手工 docker start → healthy：${UPA}s"
 sleep 2
-# J-b：让容器内 PID 1（JVM）**自己退出** ⇒ 这才是 restart: always 该兜的那一格
+# J-b：让容器内 PID 1（JVM）自己退出 ⇒ 这才是 restart: always 该兜的那一种情况
 traffic 22 "$CJ" /tmp/d83-J.log & TP=$!
 sleep 3
 RC0=$(docker inspect -f '{{.RestartCount}}' xsl-jump-1-1 2>/dev/null)
-# M5-03 的纠错：这里原来写的是 `kill -9 1`，而 **SIGKILL 打不进容器内的 PID 1**（namespaced init 只收
-# 它自己装了 handler 的信号）——那 19s 量的其实是一个根本没死的容器。改用 SIGTERM（JVM 装了 shutdown hook，
+# 这里不能用 `kill -9 1`：SIGKILL 打不进容器内的 PID 1（namespaced init 只收
+# 它自己装了 handler 的信号），那样量到的其实是一个根本没死的容器。改用 SIGTERM（JVM 装了 shutdown hook，
 # 收到就正常退出 ⇒ 等价"进程自己结束"，而且没有 API 停止请求），并拿 RestartCount 增加来证明是 Docker 拉的。
 T0=$(date +%s); docker exec xsl-jump-1-1 kill -TERM 1 >/dev/null 2>&1; note "J-b SIGTERM 容器内 PID 1 @ $(date +%T)（打流继续，基线 RestartCount=$RC0）"
 wait $TP
@@ -152,8 +152,8 @@ truthy "J2 被摘掉一半实例时跳转不跌零" "$( [[ "$JT" -gt $((J_TOT / 
 RH=""
 for _ in $(seq 45); do [[ "$(health xsl-jump-1-1)" == "healthy" ]] && { RH=$(( $(date +%s) - T0 )); break; }; sleep 2; done
 RC1=$(docker inspect -f '{{.RestartCount}}' xsl-jump-1-1 2>/dev/null)
-# 这条断言是**前面那条的前提**：没有它，"进程被杀而容器压根没死"也能把 J3 读成通过（M3-09 当时就是这样，
-# 见 M5-03：SIGKILL 打不进 namespaced init，那 19s 量的是一台没死过的机器）。RestartCount 增加才是"自己拉的"证据。
+# 这条断言是前面那条的前提：没有它，"进程被杀而容器根本没死"也能把 J3 读成通过
+# （SIGKILL 打不进 namespaced init，见上面 J-b 的注释）。RestartCount 增加才是"自己拉的"证据。
 truthy "J5 崩溃确实发生了（RestartCount ${RC0:-?}→${RC1:-?}，期间没有任何人发 docker start）" \
         "$( [[ ${RC1:-0} -gt ${RC0:-0} ]] && echo 1 || echo 0 )" "容器内 PID 1 自己退出，Docker 把它拉回来了"
 check "J3 restart:always 把崩溃的实例自己拉回来（全程没有人帮它 start）" "healthy" "$(health xsl-jump-1-1)"
@@ -253,8 +253,8 @@ echo "-- R Redis 挂：回源 + 频控退化；恢复后先探测广播再断依
 CR=$(create_link R show/R)
 CRC=$(create_link Rc show/Rc)
 # 冷码：这条**一次都没被请求过**（连 L1 都还没有），Redis 一挂它就只能走「回源 link_route」那条路。
-# 用它来验 8.3 那一格的兜底本身；热码则完全被 Caffeine 接住、压根不去碰 DB——
-# 第一版把断言挂在热码窗口上，于是 db 计数纹丝不动（实测 jump1 0→0、jump2 2→2）：那不是没回源，是没必要回源。
+# 用它来验 8.3 那一行的兜底本身；热码全部命中 Caffeine，根本不会去碰 DB——
+# 断言必须挂在冷码上：热码全部命中本地缓存，走不到回源，此时 db 计数不动不代表没回源
 $RCLI DEL "sl:r:$CRC" "sl:code:$CRC" >/dev/null 2>&1
 # 基线速率：同一个码、同一个循环，先打 6 秒数一遍。没有这一条，「Redis 挂了变慢」只能靠嘴说。
 traffic 6 "$CR" /tmp/d83-R0.log & TP=$!; wait $TP
@@ -286,7 +286,7 @@ UP=$(start_and_wait xsl-redis-1 60); note "Redis 回到 healthy：${UP}s"
 EV1=$(as_int "$(metric "$J1" xsl_jump_route_evict_total)"); EV2=$(as_int "$(metric "$J2" xsl_jump_route_evict_total)")
 P1=$EV1; P2=$EV2; probed=0; SUB_SECS=""
 # 上限给到 60s：本机量过 2s / 4s / 12s，也撞到过一次 30s 内没回来（连续两次快速停起 Redis 之后）。
-# 这不是产品断言而是**环境闸门**，窗太窄只会把"还没等到"伪装成"坏了"，所以宽一点、把真实秒数记下来。
+# 这不是产品断言而是环境闸门：窗口太窄只会把"还没等到"读成"坏了"，所以留宽一点，并把真实秒数记下来。
 for i in $(seq 1 30); do
   $RCLI PUBLISH "$EVICT_CHANNEL" "d83-probe-$i" >/dev/null 2>&1
   sleep 2
@@ -337,7 +337,7 @@ CREATE_HTTP=$(curl -s -m 30 -o /tmp/d83-create.$RUN.json -w '%{http_code}' -X PO
   -H 'Content-Type: application/json' -H "X-Tenant-Id: $TENANT" -H "Idempotency-Key: d83-mysqldown-$RUN" \
   -d "{\"origin_url\":\"https://mock.ticketsales.test/show/should-fail\",\"channel_id\":\"c-$TAG\",\"campaign_id\":\"$TAG-Mfail\",\"promoter_id\":\"pr-d83\",\"redirect_type\":1}")
 CREATE_SECS=$(( $(date +%s) - CRE0 ))
-# curl 超时（http=000）时 -o 那个文件压根不会被创建，所以这里必须容错读——
+# curl 超时（http=000）时 -o 的目标文件根本不会被创建，所以这里必须容错读——
 # 而 000 本身就是要记下来的那个事实：管理面没有在 30s 内给出任何响应。
 CREATE_BODY=$(cat /tmp/d83-create.$RUN.json 2>/dev/null || true)
 wait $TP
@@ -363,7 +363,7 @@ else
   note "     同一处在上一次排练里耗满 30s 才由 curl 放弃 ⇒ 失败一定可见，但「熔断」这个词并不准确：没有熔断器，只有快慢不稳的超时（ITER-M3 §4）。"
 fi
 check "M4 MySQL 挂时 stats 仍可读（ClickHouse 独立）" "200, 200, 200, 200, 200" "$(stats_codes "$CM" "$TAG-M")"
-# ---- M5-02：热路径的超时与降级（这一组在修之前是红的：冷码 504、耗时看不到上限）----
+# ---- 热路径的超时与降级：冷码给 404，耗时必须有上限 ----
 # 判 404 而不是判"非 5xx"：504 也是一种"给了结果"，但那是 nginx 替我们放弃的，不是数据面自己决定的。
 check "M7 冷码在 MySQL 挂时给 404（不是 500/504）" "404" "$COLD_DURING"
 truthy "M8 冷码在 2s 内给出结果（此前 Hikari 默认要等 30s）" \
@@ -430,8 +430,8 @@ for c in $(docker ps --format '{{.Names}}' | grep '^xsl-'); do
 done
 check "Z1 演练结束后没有 unhealthy 容器" "无" "${UNHEALTHY:-无}"
 # 遍历用词表而不是 `while read … < 文件`：**`docker compose exec -T` 会把循环的 stdin 喝干**，
-# 第一版就是这样，八个码只清掉了第一个（实测复现：三行文件跑 while read 只 echo 一次，
-# 给 exec 加 </dev/null 才三次都到）。残留在本机留着不难受，难受的是"脚本自己说清了"这件事。
+# 整串当参数只会清掉第一个码：逐行读文件时变量不分裂，
+# 给 exec 加 </dev/null 才每行都读到。残留码留着不难受，难受的是脚本自称清了却没能。
 for c in $(tr -d '\r' < "$CODES"); do
   for db in xsl_00 xsl_01; do
     $MYSQL_CLI "$db" -e "DELETE FROM short_link WHERE short_code='$c'; DELETE FROM link_route WHERE short_code='$c';

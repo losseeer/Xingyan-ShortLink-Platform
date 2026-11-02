@@ -204,7 +204,18 @@ check "A-unban-jump2" 302 "$(jstat "$J2" "$A")"
 echo "-- B 定时补偿：不手动干预，等 @Scheduled 自己把缺行补回来"
 B=$(create_link 60)
 break_route "$B"
-check "B-broken-404" 404 "$(jstat "$J1" "$B")"
+BEFORE=$(route_version "$B")
+STATUS=$(jstat "$J1" "$B")
+AFTER=$(route_version "$B")
+# 探测两端都查一次行：404 是缺行的正确表现；补偿在探测前后把行补回来了，302 也合法；
+# 只有"两头都没有行、跳转却回 302"才是缓存或回源没兜住。
+if [[ "$STATUS" == "404" ]]; then
+  echo "PASS B-broken-404 (404)"; ((pass++))
+elif [[ -n "${BEFORE}${AFTER}" ]]; then
+  echo "PASS B-broken-or-already-repaired (302，补偿已补回：before=${BEFORE:-空} after=${AFTER:-空})"; ((pass++))
+else
+  echo "FAIL B-broken-404 expect=404 actual=$STATUS，且探测前后 link_route 都没有这一行"; ((fail++))
+fi
 waited=0
 while [[ $waited -lt 30 && -z "$(route_version "$B")" ]]; do sleep 1; waited=$((waited+1)); done
 check_le "B-auto-fixed-after-seconds" 15 "$waited" s

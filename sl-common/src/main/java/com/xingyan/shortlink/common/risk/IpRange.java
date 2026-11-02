@@ -45,7 +45,7 @@ public record IpRange(int network, int maskBits) {
             return false;
         }
         int shift = 32 - maskBits;
-        return maskBits == 32 ? ip == network : (ip >>> shift) == (network >>> shift);
+        return maskBits == 0 || (ip >>> shift) == (network >>> shift);
     }
 
     private static Integer ipv4(String text) {

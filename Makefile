@@ -18,7 +18,9 @@ MVN := mvn -q $(if $(SETTINGS),-s $(SETTINGS),)
 # compose 的 ${VAR:?} 插值、以及 mvn 起的活体测试（System.getenv）看到同一份值。
 DEVENV := deploy/compose/.env
 -include $(DEVENV)
-export XSL_MYSQL_PASSWORD XSL_REDIS_PASSWORD XSL_CH_PASSWORD GRAFANA_PASSWORD
+# compose 的插值读的是进程环境：这里的 export 决定 .env 里哪些键能被容器看到。
+# XSL_IP_SALT 必须在列，否则 jump 的 ${XSL_IP_SALT:?} 在 `make up` 的插值阶段就失败。
+export XSL_MYSQL_PASSWORD XSL_REDIS_PASSWORD XSL_CH_PASSWORD GRAFANA_PASSWORD XSL_IP_SALT
 
 .PHONY: print-java verify up down ps logs demo outbox-resurrect db-init ch-schema seed ch-init images nginx-reload devenv tls mysql-rotate web console-dist backup restore-verify
 

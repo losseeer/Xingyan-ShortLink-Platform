@@ -1,6 +1,7 @@
 package com.xingyan.shortlink.admin.pool;
 
 import com.xingyan.shortlink.common.codec.ShortCodeGenerator;
+import com.xingyan.shortlink.common.redis.RedisLockContract;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.beans.factory.annotation.Value;
@@ -25,9 +26,7 @@ public class ShortCodePoolService {
     private static final int MAX_COLLISION_ATTEMPTS_FACTOR = 3;
 
     /** 比较后再删：只有值等于自己写进去的那串才释放，避免解掉别人的锁。 */
-    static final RedisScript<Long> RELEASE_LOCK = new DefaultRedisScript<>(
-            "if redis.call('get', KEYS[1]) == ARGV[1] then return redis.call('del', KEYS[1]) else return 0 end",
-            Long.class);
+    static final RedisScript<Long> RELEASE_LOCK = new DefaultRedisScript<>(RedisLockContract.RELEASE_LUA, Long.class);
 
     private final StringRedisTemplate redis;
     private final JdbcTemplate jdbc;

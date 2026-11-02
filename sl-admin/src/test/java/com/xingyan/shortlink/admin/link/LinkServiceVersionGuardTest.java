@@ -36,6 +36,7 @@ import java.util.concurrent.Future;
 import java.util.concurrent.TimeUnit;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.junit.jupiter.api.Assumptions.assumeTrue;
 
@@ -60,6 +61,7 @@ class LinkServiceVersionGuardTest {
 
     @BeforeAll
     static void up() {
+        assumeTrue(RedisTest.credentialsPresent("XSL_MYSQL_PASSWORD", "XSL_REDIS_PASSWORD"), "缺 XSL_MYSQL_PASSWORD/XSL_REDIS_PASSWORD（make verify 会从 .env 注入）");
         assumeTrue(infraUp());
         redisFactory = RedisTest.local();
         redisFactory.afterPropertiesSet();
@@ -157,6 +159,30 @@ class LinkServiceVersionGuardTest {
         } finally {
             exec.shutdownNow();
         }
+    }
+
+    @Test
+    void heldWriteLockRejectsWithoutTouchingAnything() {
+        String code = service.create(TENANT, new CreateLinkRequest(OK_URL, "ch-wechat", "cp-guard", "p-9",
+                null, null, null, null, null, null)).get("short_code").toString();
+        createdCodes.add(code);
+        long version = storedVersion(code);
+        String limit = jdbc.queryForObject("SELECT rate_limit_per_minute FROM short_link "
+                + "WHERE tenant_id = ? AND short_code = ?", String.class, TENANT, code);
+
+        String lockKey = "sl:admin:route-write:" + code;
+        redis.opsForValue().set(lockKey, "someone-else", java.time.Duration.ofSeconds(10));
+        try {
+            BizException thrown = assertThrows(BizException.class, () -> service.update(TENANT, code,
+                    new UpdateLinkRequest(null, null, null, 777)));
+            assertEquals(409, thrown.getStatus().value(), "占不到临界区锁就该拒绝，而不是改一半");
+        } finally {
+            redis.delete(lockKey);
+        }
+
+        assertEquals(version, storedVersion(code), "被拒绝的请求不能推进版本");
+        assertEquals(limit, jdbc.queryForObject("SELECT rate_limit_per_minute FROM short_link "
+                + "WHERE tenant_id = ? AND short_code = ?", String.class, TENANT, code), "也不能改到元数据");
     }
 
     private long storedVersion(String code) {

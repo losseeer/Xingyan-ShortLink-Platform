@@ -38,6 +38,7 @@ class AccessQuotaReconcilerLiveTest {
 
     @BeforeAll
     static void up() {
+        assumeTrue(RedisTest.credentialsPresent("XSL_MYSQL_PASSWORD", "XSL_REDIS_PASSWORD"), "缺 XSL_MYSQL_PASSWORD/XSL_REDIS_PASSWORD（make verify 会从 .env 注入）");
         assumeTrue(portOpen(6380) && portOpen(3307));
         redisFactory = RedisTest.local();
         redisFactory.afterPropertiesSet();

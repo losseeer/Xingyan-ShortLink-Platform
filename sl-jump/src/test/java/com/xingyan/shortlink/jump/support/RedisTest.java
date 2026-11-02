@@ -13,6 +13,17 @@ public final class RedisTest {
     private RedisTest() {
     }
 
+    /** 活体测试的凭据前提：口令只从环境变量来（make verify 会 include .env 并 export），缺口令时端口可达也连不上。 */
+    public static boolean credentialsPresent(String... keys) {
+        for (String key : keys) {
+            String v = System.getenv(key);
+            if (v == null || v.isBlank()) {
+                return false;
+            }
+        }
+        return true;
+    }
+
     /** compose 暴露在宿主 6380 上的 Redis（6379 留给本机 Homebrew）。 */
     public static LettuceConnectionFactory local() {
         LettuceConnectionFactory f = new LettuceConnectionFactory("127.0.0.1", 6380);

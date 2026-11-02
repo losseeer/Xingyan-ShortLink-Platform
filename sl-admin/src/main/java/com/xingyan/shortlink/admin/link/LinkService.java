@@ -9,9 +9,12 @@ import com.xingyan.shortlink.common.route.RouteRule;
 import com.xingyan.shortlink.common.admission.UrlAdmissionChecker;
 import com.xingyan.shortlink.common.error.ErrorCode;
 import com.xingyan.shortlink.common.id.SnowflakeIdGenerator;
+import com.xingyan.shortlink.common.redis.RedisLockContract;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.data.redis.core.StringRedisTemplate;
+import org.springframework.data.redis.core.script.DefaultRedisScript;
+import org.springframework.data.redis.core.script.RedisScript;
 import org.springframework.http.HttpStatus;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.stereotype.Service;
@@ -24,6 +27,7 @@ import java.util.List;
 import java.util.Locale;
 import java.util.Map;
 import java.util.Set;
+import java.util.UUID;
 import java.util.function.Consumer;
 import java.util.function.Function;
 import java.util.regex.Pattern;
@@ -47,6 +51,12 @@ public class LinkService {
     private static final int MAX_CODE_RETRIES = 3;
     /** 并发 PATCH 同一条码时条件写会落空，重读版本重算快照的尝试次数上限；用尽仍冲突就报 409。 */
     private static final int ROUTE_VERSION_ATTEMPTS = 8;
+    /** 同一条码的路由写入临界区；TTL 覆盖一次 DB 往返 + 缓存发布即可。 */
+    private static final String ROUTE_LOCK_PREFIX = "sl:admin:route-write:";
+    private static final Duration ROUTE_LOCK_TTL = Duration.ofSeconds(10);
+    private static final int ROUTE_LOCK_TRIES = 5;
+    private static final RedisScript<Long> RELEASE_ROUTE_LOCK =
+            new DefaultRedisScript<>(RedisLockContract.RELEASE_LUA, Long.class);
 
     private final StringRedisTemplate redis;
     private final JdbcTemplate jdbc;
@@ -304,29 +314,58 @@ public class LinkService {
     private record RouteSnapshot(long version, String routeJson) {
     }
 
+    /** 占锁最多再等 5×50ms：临界区只有两次 DB 往返与一次缓存写，等得起；等不到就交给调用方重试。 */
+    private boolean acquireRouteLock(String lockKey, String token) {
+        for (int i = 0; i < ROUTE_LOCK_TRIES; i++) {
+            if (Boolean.TRUE.equals(redis.opsForValue().setIfAbsent(lockKey, token, ROUTE_LOCK_TTL))) {
+                return true;
+            }
+            try {
+                Thread.sleep(50);
+            } catch (InterruptedException e) {
+                Thread.currentThread().interrupt();
+                return false;
+            }
+        }
+        return false;
+    }
+
     /**
      * 版本由条件写分配：读出当前 version，带 `version = 读到的那版` 更新到下一版。
      * 并发改同一条码时后写的落空，重读版本、用新版重算快照再试，最多 {@value #ROUTE_VERSION_ATTEMPTS} 次。
      * link_route 缺行时不直写，由 outbox 同步器补行。
+     *
+     * 同一条码的这段临界区先抢 Redis 占位锁：拿不到锁时在任何写入之前就返回 409，
+     * 避免出现"告诉调用方没改成、实际 short_link 与 outbox 已落库"的中间态。
      */
     private RouteSnapshot commitRoute(String code, Function<Long, String> snapshotFor,
                                       Consumer<RouteSnapshot> committed) {
-        for (int attempt = 1; ; attempt++) {
-            List<Long> stored = jdbc.queryForList("SELECT version FROM link_route WHERE short_code = ?",
-                    Long.class, code);
-            Long expected = stored.isEmpty() ? null : stored.get(0);
-            long version = expected == null ? 1 : expected + 1;
-            RouteSnapshot applied = new RouteSnapshot(version, snapshotFor.apply(version));
-            committed.accept(applied);
-            if (expected == null || jdbc.update("UPDATE link_route SET route_json = CAST(? AS JSON), version = ? "
-                    + "WHERE short_code = ? AND version = ?", applied.routeJson(), version, code, expected) > 0) {
-                routeCache.publish(code, applied.routeJson(), version);
-                return applied;
+        String lockKey = ROUTE_LOCK_PREFIX + code;
+        String token = ROUTE_LOCK_PREFIX + UUID.randomUUID();
+        if (!acquireRouteLock(lockKey, token)) {
+            throw new BizException(ErrorCode.INTERNAL_ERROR, HttpStatus.CONFLICT,
+                    "另一个请求正在修改 " + code + "，稍后重试");
+        }
+        try {
+            for (int attempt = 1; ; attempt++) {
+                List<Long> stored = jdbc.queryForList("SELECT version FROM link_route WHERE short_code = ?",
+                        Long.class, code);
+                Long expected = stored.isEmpty() ? null : stored.get(0);
+                long version = expected == null ? 1 : expected + 1;
+                RouteSnapshot applied = new RouteSnapshot(version, snapshotFor.apply(version));
+                committed.accept(applied);
+                if (expected == null || jdbc.update("UPDATE link_route SET route_json = CAST(? AS JSON), version = ? "
+                        + "WHERE short_code = ? AND version = ?", applied.routeJson(), version, code, expected) > 0) {
+                    routeCache.publish(code, applied.routeJson(), version);
+                    return applied;
+                }
+                if (attempt >= ROUTE_VERSION_ATTEMPTS) {
+                    throw new BizException(ErrorCode.INTERNAL_ERROR, HttpStatus.CONFLICT,
+                            "同一条短链被并发修改，" + ROUTE_VERSION_ATTEMPTS + " 次都没抢到写入权: " + code);
+                }
             }
-            if (attempt >= ROUTE_VERSION_ATTEMPTS) {
-                throw new BizException(ErrorCode.INTERNAL_ERROR, HttpStatus.CONFLICT,
-                        "同一条短链被并发修改，" + ROUTE_VERSION_ATTEMPTS + " 次都没抢到写入权: " + code);
-            }
+        } finally {
+            redis.execute(RELEASE_ROUTE_LOCK, List.of(lockKey), token);
         }
     }
 

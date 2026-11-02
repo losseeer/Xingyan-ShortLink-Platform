@@ -31,6 +31,7 @@ class ShortCodePoolLockTest {
 
     @BeforeAll
     static void up() {
+        assumeTrue(RedisTest.credentialsPresent("XSL_REDIS_PASSWORD"), "缺 XSL_REDIS_PASSWORD（make verify 会从 .env 注入）");
         assumeTrue(redisUp());
         redisFactory = RedisTest.local();
         redisFactory.afterPropertiesSet();

@@ -46,6 +46,7 @@ class RouteCachePublisherLiveTest {
 
     @BeforeAll
     static void up() {
+        assumeTrue(RedisTest.credentialsPresent("XSL_REDIS_PASSWORD"), "缺 XSL_REDIS_PASSWORD（make verify 会从 .env 注入）");
         assumeTrue(portOpen(6380));
         factory = RedisTest.local();
         factory.afterPropertiesSet();

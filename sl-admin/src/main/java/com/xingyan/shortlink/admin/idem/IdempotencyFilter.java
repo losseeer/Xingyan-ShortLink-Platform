@@ -4,12 +4,15 @@ import com.fasterxml.jackson.databind.ObjectMapper;
 import com.xingyan.shortlink.common.api.ApiResponse;
 import com.xingyan.shortlink.common.error.ErrorCode;
 import com.xingyan.shortlink.common.hash.ContentDigest;
+import com.xingyan.shortlink.common.redis.RedisLockContract;
 import jakarta.servlet.FilterChain;
 import jakarta.servlet.ServletException;
 import jakarta.servlet.http.HttpServletRequest;
 import jakarta.servlet.http.HttpServletResponse;
 import org.springframework.core.annotation.Order;
 import org.springframework.data.redis.core.StringRedisTemplate;
+import org.springframework.data.redis.core.script.DefaultRedisScript;
+import org.springframework.data.redis.core.script.RedisScript;
 import org.springframework.http.HttpStatus;
 import org.springframework.http.MediaType;
 import org.springframework.stereotype.Component;
@@ -20,6 +23,8 @@ import org.springframework.web.util.ContentCachingResponseWrapper;
 import java.io.IOException;
 import java.nio.charset.StandardCharsets;
 import java.time.Duration;
+import java.util.List;
+import java.util.UUID;
 
 /**
  * Idempotency-Key 中间件：POST /api/** 带该头时，同一把 key 只执行一次，之后重放首次的响应。
@@ -38,7 +43,11 @@ public class IdempotencyFilter extends OncePerRequestFilter {
     static final Duration TTL = Duration.ofHours(24);
     /** 执行中标记只活到请求上限，不跟着结果活 24h：进程被 kill -9 时这把 key 不该被锁一整天。 */
     static final Duration IN_PROGRESS_TTL = Duration.ofMinutes(2);
-    private static final String IN_PROGRESS = "in-progress";
+    /** 标记前缀，后面接本次请求的随机标识。 */
+    static final String IN_PROGRESS = "in-progress:";
+
+    private static final RedisScript<Long> RELEASE_PENDING =
+            new DefaultRedisScript<>(RedisLockContract.RELEASE_LUA, Long.class);
 
     private final StringRedisTemplate redis;
     private final ObjectMapper mapper;
@@ -62,8 +71,11 @@ public class IdempotencyFilter extends OncePerRequestFilter {
 
         String existing = redis.opsForValue().get(redisKey);
         if (existing == null) {
-            if (Boolean.TRUE.equals(redis.opsForValue().setIfAbsent(redisKey, IN_PROGRESS, IN_PROGRESS_TTL))) {
-                executeOnce(request, response, chain, redisKey);
+            // 标记里带上本次的随机标识：释放时只删自己那把，否则本次超过 IN_PROGRESS_TTL 之后
+            // 另一个请求重新占位，就会被这里的 delete 解掉
+            String token = IN_PROGRESS + UUID.randomUUID();
+            if (Boolean.TRUE.equals(redis.opsForValue().setIfAbsent(redisKey, token, IN_PROGRESS_TTL))) {
+                executeOnce(request, response, chain, redisKey, token);
                 return;
             }
             existing = redis.opsForValue().get(redisKey);        // 抢输的一瞬，对方可能刚写下结果
@@ -72,26 +84,31 @@ public class IdempotencyFilter extends OncePerRequestFilter {
     }
 
     private void executeOnce(HttpServletRequest request, HttpServletResponse response, FilterChain chain,
-                             String redisKey) throws ServletException, IOException {
+                             String redisKey, String token) throws ServletException, IOException {
         ContentCachingRequestWrapper counted = new ContentCachingRequestWrapper(request);
         ContentCachingResponseWrapper wrapped = new ContentCachingResponseWrapper(response);
         try {
             chain.doFilter(counted, wrapped);
         } catch (ServletException | IOException | RuntimeException e) {
-            redis.delete(redisKey);                              // 没跑完就还钥匙，否则这把 key 要到 TTL 才重新可用
+            releasePending(redisKey, token);                     // 没跑完就还钥匙，否则这把 key 要到 TTL 才重新可用
             throw e;
         }
         if (wrapped.getStatus() >= 200 && wrapped.getStatus() < 300) {
             redis.opsForValue().set(redisKey, encode(wrapped, counted), TTL);
         } else {
-            redis.delete(redisKey);
+            releasePending(redisKey, token);
         }
         wrapped.copyBodyToResponse();
     }
 
+    /** 值仍是本次的执行中标记才删。 */
+    private void releasePending(String redisKey, String token) {
+        redis.execute(RELEASE_PENDING, List.of(redisKey), token);
+    }
+
     private void replayOrConflict(String existing, HttpServletRequest request, HttpServletResponse response)
             throws IOException {
-        if (existing == null || IN_PROGRESS.equals(existing)) {
+        if (existing == null || existing.startsWith(IN_PROGRESS)) {
             response.setStatus(HttpStatus.CONFLICT.value());
             error(response, ErrorCode.VALIDATION_FAILED, "同一 Idempotency-Key 的另一个请求还在执行，稍后重试");
             return;

@@ -71,10 +71,10 @@
 | F12 字典刷新持锁做 IO | **结构成立、幅度不成立**。`reload()` 确实在 `synchronized` 里查库（已改成可跳过的锁 + `contended` 观测位），但"其余请求整批排在监视器上"没测出来：`doReload()` 在查询之前就把 `nextLoadAt` 置到未来，后到的请求走 `snapshot()` 短路。MySQL 冻住、20 并发修复前也只有 **2/20** 击受影响（p50 47ms，基线 35ms；等待的那两击约 5s） | `scripts/accept-m5-06.sh` 的 A/B 段就是这份对照数据 |
 | F3 outbox 死信无人救 | **成立且已修**：`?includeDead=true` / `make outbox-resurrect`，定时任务永不自动捞；`markDelivered` 带上原状态，否则复活成功也收不到 1 | `scripts/accept-m5-05.sh` |
 | F7 全局字典可被任意租户 key 改写 | **已修（审查轮内做的，不在第一波任务表里）**：两个写接口移到 `/internal/**`，nginx 没有这个前缀的 location、网关只护 `/api/**`，租户从入口到不了。实现的是"移出租户可达面"，不是评审设想的 ops key 与租户 key 区分 | `sl-admin/.../risk/RiskRuleController.java:20`、`sl-admin/.../ua/UaFeatureController.java:18` |
-| F10 IP 盐随 yml 入库 | **已修**：compose 改成 `${XSL_IP_SALT:?}` 强制注入（缺变量就起不来），`make devenv` 生成随机盐；yml 里那个默认值只在宿主机裸跑 jar 时才生效 | `deploy/compose/docker-compose.yml:200`、`:229` |
+| F10 IP 盐随 yml 入库 | **修了两次才对**：compose 改成 `${XSL_IP_SALT:?}` 只是把要求写出来，注入通道其实没通——Makefile 的 export 清单里没有这个键，本机 `.env` 也没有这一行，于是 `make up` 在插值阶段直接失败，而在跑的 jump 一直用着 yml 的默认盐。补齐 export 与 `.env` 后实测：`make up` 退出码 0，两个 jump 容器环境里各有 32 位十六进制的盐 | `Makefile:23`、`deploy/compose/docker-compose.yml:204`、`:230` |
 | F22 幂等是 get→执行→set | **一半已修**：改成 `setIfAbsent(IN_PROGRESS)` 先占键、抢不到就按"执行中"返 409；但占键与查询这段没有 catch，Redis 本身不可用时仍返回 500，评审提的 fail-open 策略待定 | `sl-admin/.../idem/IdempotencyFilter.java:65`、`:63-71` |
 | F23 补池锁无 owner、抢不到就抛 | **一半已修**：抢不到锁改为跳过并返回 0（审查轮）；锁值改成每次获取生成的随机标识，释放走"值相等才删"的 Lua——补池超过锁 TTL 时锁已易主，无条件 delete 会解掉别人的锁。**未修**：单次同步灌满 capacity、`sl:pool:<ns>:seen` 无 TTL 无上限 | `sl-admin/.../pool/ShortCodePoolService.java:73`、`RELEASE_LOCK` |
-| F24 版本号是读-改-写 | **已修**：`commitRoute` 读出当前 version 后带 `version = 读到的那版` 条件写，落空就重读版本、用新版重算快照再试（上限 8 次），用尽仍冲突报 409；`link_route.version` 与 `route_json` 里记的那版必须一致，由测试钉住 | `sl-admin/.../link/LinkService.java` 的 `commitRoute`；`LinkServiceVersionGuardTest` |
+| F24 版本号是读-改-写 | **已修**：`commitRoute` 先抢同一条码的 Redis 临界区锁（拿不到就在任何写入之前报 409），再读出当前 version 并带 `version = 读到的那版` 条件写；`link_route.version` 与 `route_json` 里记的那版必须一致，由测试钉住。只加条件写不够：每次尝试都会提交一次 `short_link` 与 outbox，用尽重试后报 409 就成了"说没改成、其实改了" | `sl-admin/.../link/LinkService.java` 的 `commitRoute`；`LinkServiceVersionGuardTest` 两个用例 |
 
 ## 这份回填里最该记住的一条，不是任何单个缺陷
 

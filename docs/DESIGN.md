@@ -293,7 +293,7 @@ Xingyan-ShortLink-Platform/          # 实际仓库名（下图按 m1 收口时�
 | short_code | String | |
 | click_id | String | **对账键**（M3-01 补）：值就是跳转 URL 上的 `xy_click_id`，也是订单回传时带回的那个串，所以「这笔订单来自哪一次点击」能按它 join。空串有两类含义且不可区分地共存：① M3-01 之前的历史行（那时有这个值从没进过消息体，不回填）；② 被频控拦下的点击（根本没有跳转目标，也就没有 URL 上的 click_id）——区分二者**从 v2.17.0 起读 `bitAnd(risk_flags, 1) = 1`**（旧的 `risk_score = 25` 判法在评分层上线后会误伤：分数从此不只由超频贡献，见 6.4） |
 | click_time | DateTime | |
-| ip_hash | String | 加盐 SHA-256，盐每日轮换（PIPL，见 9.6）。IP 取 nginx 覆盖写入的 `X-Real-IP`，不用客户端可伪造的 `X-Forwarded-For` 首元素（口径同 5.3 第 2 层，v2.3.0） |
+| ip_hash | String | 加盐 SHA-256，盐由部署侧注入且不落盘；轮换与 KMS 属生产要求，本机未做（见 9.6）。IP 取 nginx 覆盖写入的 `X-Real-IP`，不用客户端可伪造的 `X-Forwarded-For` 首元素（口径同 5.3 第 2 层，v2.3.0） |
 | user_agent / referer | String | |
 | device_type / os | String | 服务端 UA 解析（自维护特征表，见 6.2）。**取值词汇表**：`device_type` = 容器 key（`wechat`/`douyin`/`qq`/`weibo`/`alipay`/`unknown`），与 `route_rule` 的 `ua_container` 条件值**同一个字符串**；`os` = 设备大类 key（`ios`/`android`/`desktop`/`unknown`），与 `device` 条件值同源。列名与语义不完全对得上（`device_type` 装的是容器）是 M1 建表时就定下的事实——`click_stat_minute_mv` 里的 `countIf(device_type='wechat')` 与 M1-11 存档数据都按这个字面量在跑，改名要动 CH 迁移并让历史行的分类失效，所以本轮只固定取值、不改列名 |
 | province / city | String | IP 地理库离线解析，不落明文 IP |
@@ -717,7 +717,7 @@ relay 与 `POST /internal/outbox/replay` 都只扫 `status=0`，于是指标上 
 ### 9.6 数据合规（PIPL，设计标准 + 本地模拟数据实践）
 
 - 本项目全程使用**脚本生成的模拟流量数据**（伪造 UA/IP 段），不采集任何真实个人信息；下列机制按生产标准实现并文档化，作为合规设计能力的展示；
-- 明文 IP 不落盘：入口处加盐 SHA-256（盐每日轮换、独立 KMS 保管），地理解析在内存中完成仅存省/市；
+- 明文 IP 不落盘：入口处加盐 SHA-256。按生产标准是盐每日轮换、独立 KMS 保管；本机实现到"部署侧注入一把静态盐"这一步——盐由 compose 的 `${XSL_IP_SALT:?}` 强制提供（缺变量就起不来，值在 `deploy/compose/.env`，不入库），轮换与 KMS 未做，换盐会让 `ip_hash` 与历史数据不同源；地理解析在内存中完成仅存省/市；
 - ClickHouse 明细保留 180 天，聚合数据永久；
 - 用户侧无 Cookie 追踪新内容（短链跳转天然无状态），落地页隐私政策披露点击统计用途；
 - 租户合同模板补充"主办方经本系统收集点击数据的，主办方为个人信息处理者"的责任条款（法务确认）。

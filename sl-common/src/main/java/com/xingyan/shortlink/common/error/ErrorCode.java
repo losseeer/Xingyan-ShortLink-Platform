@@ -16,6 +16,7 @@ public enum ErrorCode {
     RATE_LIMITED("SL-4291", "too many requests"),
     SIGN_INVALID("SL-4010", "signature invalid or replayed"),
     SHORT_CODE_TAKEN("SL-4090", "custom short code already used"),
+    CONCURRENT_WRITE("SL-4091", "another write on this short code is in flight"),
     INTERNAL_ERROR("SL-5000", "internal error");
 
     private final String code;

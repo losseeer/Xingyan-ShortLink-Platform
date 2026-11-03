@@ -8,6 +8,7 @@ import com.fasterxml.jackson.datatype.jsr310.JavaTimeModule;
 import com.xingyan.shortlink.admin.route.RouteCachePublisher;
 import com.xingyan.shortlink.admin.support.RedisTest;
 import com.xingyan.shortlink.common.admission.UrlAdmissionChecker;
+import com.xingyan.shortlink.common.error.ErrorCode;
 import com.xingyan.shortlink.common.id.SnowflakeIdGenerator;
 import com.xingyan.shortlink.admin.pool.ShortCodePoolService;
 import com.zaxxer.hikari.HikariConfig;
@@ -176,6 +177,7 @@ class LinkServiceVersionGuardTest {
             BizException thrown = assertThrows(BizException.class, () -> service.update(TENANT, code,
                     new UpdateLinkRequest(null, null, null, 777)));
             assertEquals(409, thrown.getStatus().value(), "占不到临界区锁就该拒绝，而不是改一半");
+            assertEquals(ErrorCode.CONCURRENT_WRITE, thrown.getErrorCode(), "错误码要说清是并发写，不是内部错误");
         } finally {
             redis.delete(lockKey);
         }

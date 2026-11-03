@@ -51,10 +51,10 @@ public class LinkService {
     private static final int MAX_CODE_RETRIES = 3;
     /** 并发 PATCH 同一条码时条件写会落空，重读版本重算快照的尝试次数上限；用尽仍冲突就报 409。 */
     private static final int ROUTE_VERSION_ATTEMPTS = 8;
-    /** 同一条码的路由写入临界区；TTL 覆盖一次 DB 往返 + 缓存发布即可。 */
+    /** 同一条码的路由写入临界区：TTL 覆盖一次事务写 + 缓存发布，等待上限覆盖几个连续 PATCH。 */
     private static final String ROUTE_LOCK_PREFIX = "sl:admin:route-write:";
     private static final Duration ROUTE_LOCK_TTL = Duration.ofSeconds(10);
-    private static final int ROUTE_LOCK_TRIES = 5;
+    private static final int ROUTE_LOCK_TRIES = 20;
     private static final RedisScript<Long> RELEASE_ROUTE_LOCK =
             new DefaultRedisScript<>(RedisLockContract.RELEASE_LUA, Long.class);
 
@@ -185,34 +185,19 @@ public class LinkService {
             throw new BizException(ErrorCode.VALIDATION_FAILED, HttpStatus.BAD_REQUEST,
                     "expire_time must be in the future");
         }
-        Map<String, Object> current = jdbc.queryForMap(
-                "SELECT origin_url, redirect_type, expire_time, access_limit, rate_limit_per_minute, status, "
-                        + "channel_id, campaign_id, promoter_id "
-                        + "FROM short_link WHERE tenant_id = ? AND short_code = ?", tenantId, code);
-        LocalDateTime expireTime = req.expireTime() != null ? req.expireTime() : toLocalDateTime(current.get("expire_time"));
-        Integer accessLimit = req.accessLimit() != null ? req.accessLimit() : toInteger(current.get("access_limit"));
-        Integer rateLimit = req.rateLimitPerMinute() != null
-                ? req.rateLimitPerMinute() : toInteger(current.get("rate_limit_per_minute"));
-        int status = req.status() != null ? req.status() : ((Number) current.get("status")).intValue();
-
-        // PATCH 只改元数据，已有规则必须原样进新快照：route_json 是数据面唯一读取源，漏掉等于规则被清空
-        List<RouteRule> existing = ruleService.load(tenantId, code);
-        RouteSnapshot applied = commitRoute(code,
-                v -> writeJson(new RouteConfig((String) current.get("origin_url"), tenantId,
-                        ((Number) current.get("redirect_type")).intValue(), expireTime, accessLimit, status, v,
-                        (String) current.get("channel_id"), (String) current.get("campaign_id"),
-                        (String) current.get("promoter_id"), rateLimit, existing.isEmpty() ? null : existing)),
-                snapshot -> txWriter.updateCommitted(tenantId, code, expireTime, accessLimit, status, rateLimit,
-                        snapshot.routeJson()));
-        long version = applied.version();
+        RouteSnapshot applied = commitRoute(code, v -> mergedMeta(tenantId, code, req, v),
+                snapshot -> txWriter.updateCommitted(tenantId, code, snapshot.config().expireTime(),
+                        snapshot.config().accessLimit(), snapshot.config().status(),
+                        snapshot.config().rateLimitPerMinute(), snapshot.routeJson()));
+        RouteConfig now = applied.config();
 
         Map<String, Object> data = new LinkedHashMap<>();
         data.put("short_code", code);
-        data.put("expire_time", expireTime);
-        data.put("access_limit", accessLimit);
-        data.put("rate_limit_per_minute", rateLimit);
-        data.put("status", status);
-        data.put("route_version", version);
+        data.put("expire_time", now.expireTime());
+        data.put("access_limit", now.accessLimit());
+        data.put("rate_limit_per_minute", now.rateLimitPerMinute());
+        data.put("status", now.status());
+        data.put("route_version", applied.version());
         return data;
     }
 
@@ -223,25 +208,13 @@ public class LinkService {
     public Map<String, Object> updateRules(long tenantId, String code, List<RouteRule> incoming) {
         requireOwnership(tenantId, code);
         List<RouteRule> compiled = ruleService.validateAndCompile(incoming);
-        Map<String, Object> current = jdbc.queryForMap(
-                "SELECT origin_url, redirect_type, expire_time, access_limit, rate_limit_per_minute, status, "
-                        + "channel_id, campaign_id, promoter_id "
-                        + "FROM short_link WHERE tenant_id = ? AND short_code = ?", tenantId, code);
-        RouteSnapshot applied = commitRoute(code,
-                v -> writeJson(new RouteConfig((String) current.get("origin_url"), tenantId,
-                        ((Number) current.get("redirect_type")).intValue(),
-                        toLocalDateTime(current.get("expire_time")), toInteger(current.get("access_limit")),
-                        ((Number) current.get("status")).intValue(), v,
-                        (String) current.get("channel_id"), (String) current.get("campaign_id"),
-                        (String) current.get("promoter_id"), toInteger(current.get("rate_limit_per_minute")),
-                        compiled.isEmpty() ? null : compiled)),
+        RouteSnapshot applied = commitRoute(code, v -> withRules(tenantId, code, compiled, v),
                 snapshot -> txWriter.rulesReplaced(tenantId, code, compiled, snapshot.routeJson()));
-        long version = applied.version();
 
         Map<String, Object> data = new LinkedHashMap<>();
         data.put("short_code", code);
         data.put("rules", compiled);
-        data.put("route_version", version);
+        data.put("route_version", applied.version());
         return data;
     }
 
@@ -310,11 +283,44 @@ public class LinkService {
         jdbc.update("UPDATE short_code_pool SET status = 2 WHERE short_code = ? AND status = 1", code);
     }
 
-    /** 一次路由快照写入的结果：实际占到的版本与对应的 route_json。 */
-    private record RouteSnapshot(long version, String routeJson) {
+    /** 一次路由快照写入的结果：占到的版本、编译出的配置与其 JSON 形态。 */
+    private record RouteSnapshot(long version, RouteConfig config, String routeJson) {
     }
 
-    /** 占锁最多再等 5×50ms：临界区只有两次 DB 往返与一次缓存写，等得起；等不到就交给调用方重试。 */
+    private static final String SELECT_META =
+            "SELECT origin_url, redirect_type, expire_time, access_limit, rate_limit_per_minute, status, "
+                    + "channel_id, campaign_id, promoter_id FROM short_link WHERE tenant_id = ? AND short_code = ?";
+
+    /** PATCH 的快照：给出的字段用请求值，其余取库里当时的值；已有规则原样带进新快照。 */
+    private RouteConfig mergedMeta(long tenantId, String code, UpdateLinkRequest req, long version) {
+        Map<String, Object> current = jdbc.queryForMap(SELECT_META, tenantId, code);
+        List<RouteRule> existing = ruleService.load(tenantId, code);
+        return new RouteConfig((String) current.get("origin_url"), tenantId,
+                ((Number) current.get("redirect_type")).intValue(),
+                req.expireTime() != null ? req.expireTime() : toLocalDateTime(current.get("expire_time")),
+                req.accessLimit() != null ? req.accessLimit() : toInteger(current.get("access_limit")),
+                req.status() != null ? req.status() : ((Number) current.get("status")).intValue(),
+                version,
+                (String) current.get("channel_id"), (String) current.get("campaign_id"),
+                (String) current.get("promoter_id"),
+                req.rateLimitPerMinute() != null ? req.rateLimitPerMinute()
+                        : toInteger(current.get("rate_limit_per_minute")),
+                existing.isEmpty() ? null : existing);
+    }
+
+    /** 规则整体替换的快照：元数据全部取库里当时的值，只换 rules。 */
+    private RouteConfig withRules(long tenantId, String code, List<RouteRule> compiled, long version) {
+        Map<String, Object> current = jdbc.queryForMap(SELECT_META, tenantId, code);
+        return new RouteConfig((String) current.get("origin_url"), tenantId,
+                ((Number) current.get("redirect_type")).intValue(),
+                toLocalDateTime(current.get("expire_time")), toInteger(current.get("access_limit")),
+                ((Number) current.get("status")).intValue(), version,
+                (String) current.get("channel_id"), (String) current.get("campaign_id"),
+                (String) current.get("promoter_id"), toInteger(current.get("rate_limit_per_minute")),
+                compiled.isEmpty() ? null : compiled);
+    }
+
+    /** 占锁最多再等 20×50ms：临界区是一次事务写加一次缓存发布，等得起；等不到就交给调用方重试。 */
     private boolean acquireRouteLock(String lockKey, String token) {
         for (int i = 0; i < ROUTE_LOCK_TRIES; i++) {
             if (Boolean.TRUE.equals(redis.opsForValue().setIfAbsent(lockKey, token, ROUTE_LOCK_TTL))) {
@@ -337,13 +343,14 @@ public class LinkService {
      *
      * 同一条码的这段临界区先抢 Redis 占位锁：拿不到锁时在任何写入之前就返回 409，
      * 避免出现"告诉调用方没改成、实际 short_link 与 outbox 已落库"的中间态。
+     * 读元数据与编译快照也在锁内做，否则两个 PATCH 改不同字段时会各拿自己锁外读到的旧值互相盖掉。
      */
-    private RouteSnapshot commitRoute(String code, Function<Long, String> snapshotFor,
+    private RouteSnapshot commitRoute(String code, Function<Long, RouteConfig> configFor,
                                       Consumer<RouteSnapshot> committed) {
         String lockKey = ROUTE_LOCK_PREFIX + code;
         String token = ROUTE_LOCK_PREFIX + UUID.randomUUID();
         if (!acquireRouteLock(lockKey, token)) {
-            throw new BizException(ErrorCode.INTERNAL_ERROR, HttpStatus.CONFLICT,
+            throw new BizException(ErrorCode.CONCURRENT_WRITE, HttpStatus.CONFLICT,
                     "另一个请求正在修改 " + code + "，稍后重试");
         }
         try {
@@ -352,7 +359,8 @@ public class LinkService {
                         Long.class, code);
                 Long expected = stored.isEmpty() ? null : stored.get(0);
                 long version = expected == null ? 1 : expected + 1;
-                RouteSnapshot applied = new RouteSnapshot(version, snapshotFor.apply(version));
+                RouteConfig config = configFor.apply(version);
+                RouteSnapshot applied = new RouteSnapshot(version, config, writeJson(config));
                 committed.accept(applied);
                 if (expected == null || jdbc.update("UPDATE link_route SET route_json = CAST(? AS JSON), version = ? "
                         + "WHERE short_code = ? AND version = ?", applied.routeJson(), version, code, expected) > 0) {
@@ -360,7 +368,7 @@ public class LinkService {
                     return applied;
                 }
                 if (attempt >= ROUTE_VERSION_ATTEMPTS) {
-                    throw new BizException(ErrorCode.INTERNAL_ERROR, HttpStatus.CONFLICT,
+                    throw new BizException(ErrorCode.CONCURRENT_WRITE, HttpStatus.CONFLICT,
                             "同一条短链被并发修改，" + ROUTE_VERSION_ATTEMPTS + " 次都没抢到写入权: " + code);
                 }
             }

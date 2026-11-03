@@ -74,7 +74,7 @@
 | F10 IP 盐随 yml 入库 | **修了两次才对**：compose 改成 `${XSL_IP_SALT:?}` 只是把要求写出来，注入通道其实没通——Makefile 的 export 清单里没有这个键，本机 `.env` 也没有这一行，于是 `make up` 在插值阶段直接失败，而在跑的 jump 一直用着 yml 的默认盐。补齐 export 与 `.env` 后实测：`make up` 退出码 0，两个 jump 容器环境里各有 32 位十六进制的盐 | `Makefile:23`、`deploy/compose/docker-compose.yml:204`、`:230` |
 | F22 幂等是 get→执行→set | **一半已修**：改成 `setIfAbsent(IN_PROGRESS)` 先占键、抢不到就按"执行中"返 409；但占键与查询这段没有 catch，Redis 本身不可用时仍返回 500，评审提的 fail-open 策略待定 | `sl-admin/.../idem/IdempotencyFilter.java:65`、`:63-71` |
 | F23 补池锁无 owner、抢不到就抛 | **一半已修**：抢不到锁改为跳过并返回 0（审查轮）；锁值改成每次获取生成的随机标识，释放走"值相等才删"的 Lua——补池超过锁 TTL 时锁已易主，无条件 delete 会解掉别人的锁。**未修**：单次同步灌满 capacity、`sl:pool:<ns>:seen` 无 TTL 无上限 | `sl-admin/.../pool/ShortCodePoolService.java:73`、`RELEASE_LOCK` |
-| F24 版本号是读-改-写 | **已修**：`commitRoute` 先抢同一条码的 Redis 临界区锁（拿不到就在任何写入之前报 409），再读出当前 version 并带 `version = 读到的那版` 条件写；`link_route.version` 与 `route_json` 里记的那版必须一致，由测试钉住。只加条件写不够：每次尝试都会提交一次 `short_link` 与 outbox，用尽重试后报 409 就成了"说没改成、其实改了" | `sl-admin/.../link/LinkService.java` 的 `commitRoute`；`LinkServiceVersionGuardTest` 两个用例 |
+| F24 版本号是读-改-写 | **已修**：`commitRoute` 先抢同一条码的 Redis 临界区锁（拿不到就在任何写入之前报 409），再在锁内读 `short_link` 与规则、编译快照、带 `version = 读到的那版` 条件写；`link_route.version` 与 `route_json` 里记的那版必须一致，由测试钉住。只加条件写不够，两处补过：一是每次尝试都会提交一次 `short_link` 与 outbox，重试耗尽后报 409 就成了"说没改成、其实改了"；二是取数原本在锁外，两个 PATCH 改不同字段时会各拿自己锁外读到的旧值互相覆盖。409 用独立错误码 `SL-4091`，不再借 `SL-5000` | `sl-admin/.../link/LinkService.java` 的 `commitRoute`；`LinkServiceVersionGuardTest` 两个用例 |
 
 ## 这份回填里最该记住的一条，不是任何单个缺陷
 

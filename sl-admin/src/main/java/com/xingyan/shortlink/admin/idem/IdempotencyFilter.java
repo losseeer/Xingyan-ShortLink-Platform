@@ -1,5 +1,7 @@
 package com.xingyan.shortlink.admin.idem;
 
+import com.fasterxml.jackson.core.JsonProcessingException;
+import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.xingyan.shortlink.common.api.ApiResponse;
 import com.xingyan.shortlink.common.error.ErrorCode;
@@ -101,6 +103,11 @@ public class IdempotencyFilter extends OncePerRequestFilter {
         wrapped.copyBodyToResponse();
     }
 
+    private void conflict(HttpServletResponse response) throws IOException {
+        response.setStatus(HttpStatus.CONFLICT.value());
+        error(response, ErrorCode.VALIDATION_FAILED, "同一 Idempotency-Key 的另一个请求还在执行，稍后重试");
+    }
+
     /** 值仍是本次的执行中标记才删。 */
     private void releasePending(String redisKey, String token) {
         redis.execute(RELEASE_PENDING, List.of(redisKey), token);
@@ -109,11 +116,17 @@ public class IdempotencyFilter extends OncePerRequestFilter {
     private void replayOrConflict(String existing, HttpServletRequest request, HttpServletResponse response)
             throws IOException {
         if (existing == null || existing.startsWith(IN_PROGRESS)) {
-            response.setStatus(HttpStatus.CONFLICT.value());
-            error(response, ErrorCode.VALIDATION_FAILED, "同一 Idempotency-Key 的另一个请求还在执行，稍后重试");
+            conflict(response);
             return;
         }
-        var node = mapper.readTree(existing);
+        JsonNode node;
+        try {
+            node = mapper.readTree(existing);
+        } catch (JsonProcessingException e) {
+            // 值不是本版本写下的结果（旧进程留下的 in-progress 标记就是这种）：按冲突返回，不要抛成 500
+            conflict(response);
+            return;
+        }
         // 指纹按同一套算法现算：这条路上没人把请求体交给下游，所以可以直接整份读走。
         // 空指纹表示"不绑定"（端点不读体，或条目写在本改动之前），跳过比较，否则正常重试会被判成换内容。
         String bound = node.path("fingerprint").asText("");

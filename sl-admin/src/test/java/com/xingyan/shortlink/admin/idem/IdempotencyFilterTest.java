@@ -65,6 +65,19 @@ class IdempotencyFilterTest {
     }
 
     @Test
+    void legacyInProgressMarkerAnswersConflictInsteadOfFailingToParse() throws Exception {
+        MockHttpServletRequest request = post("/api/v1/ping", "k-legacy");
+        MockHttpServletResponse response = new MockHttpServletResponse();
+        when(valueOps.get("sl:idem:1001:k-legacy")).thenReturn("in-progress");   // 旧版本写下的值，没有冒号后缀
+        MockFilterChain chain = new MockFilterChain();
+
+        filter.doFilter(request, response, chain);
+
+        assertEquals(409, response.getStatus(), "认不出的执行中标记按冲突返回，不该抛成 500");
+        verify(valueOps, never()).set(any(), any(), any(Duration.class));
+    }
+
+    @Test
     void hitReplaysCachedResponseWithoutChain() throws Exception {
         MockHttpServletRequest request = post("/api/v1/ping", "k-2");
         MockHttpServletResponse response = new MockHttpServletResponse();

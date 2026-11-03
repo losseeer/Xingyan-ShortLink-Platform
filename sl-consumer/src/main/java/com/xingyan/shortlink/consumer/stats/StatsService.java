@@ -331,7 +331,11 @@ public class StatsService {
         if (raw == null || !TENANT.matcher(raw.trim()).matches()) {
             throw new StatsRequestException("tenant_id 必须是数字");
         }
-        return Long.parseLong(raw.trim());
+        try {
+            return Long.parseLong(raw.trim());
+        } catch (NumberFormatException e) {
+            throw new StatsRequestException("tenant_id 超出范围（最大 9223372036854775807）");
+        }
     }
 
     static int clamp(int value, int min, int max, String field) {

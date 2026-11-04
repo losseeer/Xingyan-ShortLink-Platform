@@ -80,7 +80,10 @@ public class RouteRuleService {
         Set<String> conditions = new HashSet<>();
         boolean sawDefault = false;
         List<RouteRule> compiled = new ArrayList<>(incoming.size());
-        for (RouteRule r : incoming) {
+        for (RouteRule given : incoming) {
+            RouteRule r = new RouteRule(given.priority(), lower(given.conditionType()), lower(given.conditionOp()),
+                    given.conditionValue(), given.targetType(), given.targetUrl(), given.schemeUrl(),
+                    given.fallbackUrl());
             validateOne(r);
             if (!priorities.add(r.priority())) {
                 throw bad("duplicated priority: " + r.priority());

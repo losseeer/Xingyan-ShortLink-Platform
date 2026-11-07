@@ -26,7 +26,7 @@ public final class ClientIdentity {
         }
         String xff = request.getHeader("X-Forwarded-For");
         if (notBlank(xff)) {
-            String[] hops = xff.split(",");
+            String[] hops = xff.split(",", -1);
             String last = hops[hops.length - 1].trim();
             if (notBlank(last)) {
                 return last;

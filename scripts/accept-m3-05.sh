@@ -299,6 +299,7 @@ check "C-non-numeric-tenant-400" "400" "$(status "/tenants/1001x/links" "")"
 check "C-quoted-code-400" "400" "$(status "/links/bad%20code" "")"
 check "C-sqlish-code-400" "400" "$(status "/links/x%27%3B%20DROP%20TABLE%20click_event" "")"
 check "C-limit-zero-400" "400" "$(status "/tenants/$TENANT/links" "from=$FROM&to=$TO&limit=0")"
+check "C-negative-limit-400" "400" "$(status "/tenants/$TENANT/links" "from=$FROM&to=$TO&limit=-5")"
 check "C-limit-too-big-400" "400" "$(status "/tenants/$TENANT/links" "from=$FROM&to=$TO&limit=500")"
 check "C-negative-offset-400" "400" "$(status "/tenants/$TENANT/links" "from=$FROM&to=$TO&offset=-1")"
 EMPTY=$(api "/links/$L1" "from=2019-01-01T00:00:00&to=2019-01-02T00:00:00")

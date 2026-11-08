@@ -56,10 +56,10 @@ public class StatsController {
                                            @RequestParam(required = false) String from,
                                            @RequestParam(required = false) String to,
                                            @RequestParam(required = false) String granularity,
-                                           @RequestParam(required = false, defaultValue = "-1") int limit,
+                                           @RequestParam(required = false) Integer limit,
                                            @RequestParam(required = false, defaultValue = "0") int offset) {
         long tenant = StatsService.requireTenant(tenantId);
-        int size = limit < 0 ? defaultLimit : StatsService.clamp(limit, 1, maxLimit, "limit");
+        int size = limit == null ? defaultLimit : StatsService.clamp(limit, 1, maxLimit, "limit");
         int skip = StatsService.clamp(offset, 0, 100_000, "offset");
         StatsWindow w = stats.resolveWindow(from, to, granularity);
         return timed("tenant_links", w, () -> ApiResponse.ok(stats.tenantLinks(tenant, w, size, skip)));

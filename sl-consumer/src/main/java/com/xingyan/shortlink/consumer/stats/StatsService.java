@@ -86,8 +86,8 @@ public class StatsService {
             throw new StatsRequestException("granularity 只能是 minute|hour|day");
         }
         if (g == null) {
-            g = span.toHours() <= 2 ? StatsWindow.Granularity.MINUTE
-                    : span.toDays() <= 7 ? StatsWindow.Granularity.HOUR : StatsWindow.Granularity.DAY;
+            g = span.compareTo(Duration.ofHours(2)) <= 0 ? StatsWindow.Granularity.MINUTE
+                    : span.compareTo(Duration.ofDays(7)) <= 0 ? StatsWindow.Granularity.HOUR : StatsWindow.Granularity.DAY;
         }
         String f = from.format(CANONICAL);
         String t = to.format(CANONICAL);

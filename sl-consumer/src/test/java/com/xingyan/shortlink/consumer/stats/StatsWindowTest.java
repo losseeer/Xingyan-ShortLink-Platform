@@ -52,6 +52,15 @@ class StatsWindowTest {
     }
 
     @Test
+    void autoBandsCompareTheWholeSpanRatherThanTruncatedUnits() {
+        LocalDateTime to = LocalDateTime.of(2026, 10, 11, 12, 0, 0);
+        assertEquals(StatsWindow.Granularity.HOUR,
+                service.resolveWindow(F.format(to.minusHours(2).minusMinutes(1)), F.format(to), null).granularity());
+        assertEquals(StatsWindow.Granularity.DAY,
+                service.resolveWindow(F.format(to.minusDays(7).minusHours(12)), F.format(to), null).granularity());
+    }
+
+    @Test
     void isoAndSpaceTimeFormsBothAcceptedAndReRenderedCanonically() {
         StatsWindow w = service.resolveWindow("2026-10-11T10:00:00", "2026-10-11T11:00:00", null);
         assertEquals("2026-10-11 10:00:00", w.from(), "ISO 进来要打回 CH 认的空格形式");

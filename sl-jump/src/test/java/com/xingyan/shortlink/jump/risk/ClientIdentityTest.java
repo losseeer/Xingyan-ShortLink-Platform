@@ -42,6 +42,16 @@ class ClientIdentityTest {
     }
 
     @Test
+    void anEmptyLastHopFallsBackToThePeer() {
+        for (String xff : new String[]{",", ",,", " , , ", "1.2.3.4,"}) {
+            MockHttpServletRequest r = new MockHttpServletRequest();
+            r.addHeader("X-Forwarded-For", xff);
+            r.setRemoteAddr("10.0.0.9");
+            assertEquals("10.0.0.9", ClientIdentity.ip(r), () -> "XFF=" + xff);
+        }
+    }
+
+    @Test
     void blankRealIpIsIgnoredAndSaltChangesTheHash() {
         MockHttpServletRequest r = new MockHttpServletRequest();
         r.addHeader("X-Real-IP", "   ");

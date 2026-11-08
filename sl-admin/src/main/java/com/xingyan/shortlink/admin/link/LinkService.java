@@ -55,7 +55,7 @@ public class LinkService {
     private static final String ROUTE_LOCK_PREFIX = "sl:admin:route-write:";
     private static final Duration ROUTE_LOCK_TTL = Duration.ofSeconds(10);
     private static final int ROUTE_LOCK_TRIES = 20;
-    private static final RedisScript<Long> RELEASE_ROUTE_LOCK =
+    private static final RedisScript<Long> RELEASE_LOCK =
             new DefaultRedisScript<>(RedisLockContract.RELEASE_LUA, Long.class);
 
     private final StringRedisTemplate redis;
@@ -117,8 +117,8 @@ public class LinkService {
 
         // 规则先校验+编译再占码：非法即 400 且不留 Redis 占码与池码；编译结果同时进 route_json 与 route_rule
         List<RouteRule> compiledRules = ruleService.validateAndCompile(req.rules());
-        String code = allocateCode(req.shortCode());
         long id = idGenerator.nextId();
+        String code = allocateCode(req.shortCode(), id);
         RouteConfig snapshot = new RouteConfig(req.originUrl(), tenantId, redirectType,
                 req.expireTime(), req.accessLimit(), 0, 1,
                 req.channelId(), req.campaignId(), req.promoterId(), req.rateLimitPerMinute(),
@@ -128,7 +128,7 @@ public class LinkService {
         try {
             txWriter.createCommitted(id, code, req, tenantId, routeJson, compiledRules);
         } catch (RuntimeException e) {
-            releaseCodeClaim(code);
+            releaseCodeClaim(code, id);
             throw e;
         }
         // 路由直写只是加速：链接与 outbox 行在同一事务里已提交，这里失败由补偿链路在下一轮收敛。
@@ -231,7 +231,7 @@ public class LinkService {
         }
     }
 
-    private String allocateCode(String custom) {
+    private String allocateCode(String custom, long token) {
         if (custom != null && !custom.isBlank()) {
             String code = custom.trim();
             if (!CODE_PATTERN.matcher(code).matches()) {
@@ -242,7 +242,7 @@ public class LinkService {
                 throw new BizException(ErrorCode.VALIDATION_FAILED, HttpStatus.BAD_REQUEST,
                         "short_code is reserved: " + code);
             }
-            if (codeExistsInDb(code) || !claimCodeQuietly(code)) {
+            if (codeExistsInDb(code) || !claimCode(code, token)) {
                 throw new BizException(ErrorCode.SHORT_CODE_TAKEN, HttpStatus.CONFLICT,
                         "custom short code already used: " + code);
             }
@@ -250,7 +250,7 @@ public class LinkService {
         }
         for (int attempt = 0; attempt < MAX_CODE_RETRIES; attempt++) {
             String code = pool.lease(1).get(0);
-            if (!codeExistsInDb(code) && claimCodeQuietly(code)) {
+            if (!codeExistsInDb(code) && claimCode(code, token)) {
                 return code;
             }
             log.warn("[link] 池码已被占用，重新租用 attempt={} code={}", attempt + 1, code);
@@ -262,14 +262,14 @@ public class LinkService {
         return !jdbc.queryForList("SELECT 1 FROM code_tenant_index WHERE short_code = ?", Integer.class, code).isEmpty();
     }
 
-    private boolean claimCodeQuietly(String code) {
+    private boolean claimCode(String code, long token) {
         // 带 TTL：进程在占码之后、提交之前崩溃时，这个键不该永久把该自定义码锁成 409
         return Boolean.TRUE.equals(redis.opsForValue()
-                .setIfAbsent("sl:code:" + code, "claimed", Duration.ofMinutes(5)));
+                .setIfAbsent("sl:code:" + code, Long.toString(token), Duration.ofMinutes(5)));
     }
 
-    private void releaseCodeClaim(String code) {
-        redis.delete("sl:code:" + code);
+    private void releaseCodeClaim(String code, long token) {
+        redis.execute(RELEASE_LOCK, List.of("sl:code:" + code), Long.toString(token));
     }
 
     /** route 与 index 同在 short_code 分片轴，同库完成 */
@@ -373,7 +373,7 @@ public class LinkService {
                 }
             }
         } finally {
-            redis.execute(RELEASE_ROUTE_LOCK, List.of(lockKey), token);
+            redis.execute(RELEASE_LOCK, List.of(lockKey), token);
         }
     }
 

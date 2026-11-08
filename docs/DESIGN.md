@@ -314,7 +314,7 @@ Xingyan-ShortLink-Platform/          # 实际仓库名（下图按 m1 收口时�
 | `sl:r:nx:{code}` | 空值标记（防穿透，布隆误判兜底） | 5min |
 | `sl:pool:{ns}` | List，预生成短码池分片 | 常驻 |
 | `sl:cnt:{code}` | 剩余可访问次数（Lua 原子扣减） | 常驻，与 DB 定期对账 |
-| `sl:rl:{code}:{iphash}:{slot}` | 窗口频控计数（60s 固定槽；`slot` = epoch 分钟。实现口径见 5.3 第 2 层） | 60s |
+| `sl:rl:{code}:{iphash}:{slot}` | 窗口频控计数（固定槽，槽长默认 60s、由 `window-seconds` 配；`slot` = epoch 秒 / 槽长。实现口径见 5.3 第 2 层） | 一个槽长 |
 | `sl:bloom` | Cuckoo Filter（支持删除，见 5.2 步骤 1）——未实现：代码与脚本里都没有这个键；当前的穿透防线是 `sl:r:nx:` 空值标记（5min）+ L1 负缓存 | 常驻 |
 
 ---
@@ -375,7 +375,7 @@ Xingyan-ShortLink-Platform/          # 实际仓库名（下图按 m1 收口时�
 
 1. **网关层**：Sentinel 对 `/s/{code}` 按 IP 限流，默认 60 次/分钟；按租户可配。超限返回 429。
 2. **Redis 窗口频控**：`(short_code, ip_hash)` 维度 Lua 原子 `INCR + 首次 EXPIRE`（单脚本执行，消除 inc/expire 竞态）。
-   - **口径澄清（v2.3.0）**：这一层实现的是**固定 60s 窗口计数**（键里带槽位），不是严格滑动窗口——初稿写"滑动"名不副实，现按实现改口径。代价是窗口边界最坏可放行约 2× 阈值；不做成滑动有两个具体理由：① 加权滑动要同时读"当前槽 + 上一槽"，多键 Lua 在 Redis Cluster 下要求两键同槽，与 8.1-B「键设计已预留无跨槽操作约束」的扩展承诺冲突（要做滑动必须同时给键加 hash tag，属另一轮改动）；② jump 是 ×2 实例，上一槽计数若走进程内缓存会因轮询被劈成两半而低估，若多读一次 Redis 则热路径上每次跳转多一个往返。
+   - **口径澄清（v2.3.0）**：这一层实现的是**固定窗口计数**（键里带槽位，槽长默认 60s、由 `xsl.jump.rate-limit.window-seconds` 配；阈值按一个槽计，所以改槽长会让 `rate_limit_per_minute` 不再等于"每分钟"），不是严格滑动窗口——初稿写"滑动"名不副实，现按实现改口径。代价是窗口边界最坏可放行约 2× 阈值；不做成滑动有两个具体理由：① 加权滑动要同时读"当前槽 + 上一槽"，多键 Lua 在 Redis Cluster 下要求两键同槽，与 8.1-B「键设计已预留无跨槽操作约束」的扩展承诺冲突（要做滑动必须同时给键加 hash tag，属另一轮改动）；② jump 是 ×2 实例，上一槽计数若走进程内缓存会因轮询被劈成两半而低估，若多读一次 Redis 则热路径上每次跳转多一个往返。
    - **IP 取值**：以 nginx **覆盖写入**的 `X-Real-IP`（= `$remote_addr`）为准，其次才取 `X-Forwarded-For` 的**末段**（nginx `$proxy_add_x_forwarded_for` 追加的那一跳），最后回落 `remoteAddr`。客户端自带的 XFF 首元素可任意伪造，不能作为频控维度（同一口径也用于 4.2 的 `ip_hash`）。
    - 命中后：返回 429 + `Retry-After`（到本槽结束的秒数），不发 302、不扣 `access_limit`（见 5.2 步骤 3）；被拦击**仍发 ClickEvent**，置 `risk_flags` 的 bit0（=「被频控拦下」这一事实的唯一来源）并累加 `rate_over` 那条规则的分（默认 +25，v2.17.0 起这个分值来自 `risk_rule` 表而不是常量）；`is_bot` 由第 3 层评分判定后写，本层不越权标注。
    - 降级：Redis 不可用时退化为进程内窗口计数（见 8.3），并以 `xsl_jump_rate_limit_total{mode="local"}` 与正常路径区分（实现里的标签是 `result=allow|block|error` + `mode=redis|local`，不是把降级塞进 result；本句此前写的是 `{result="degraded"}`，属文档与现实不符，M2-36 按实现改正）。

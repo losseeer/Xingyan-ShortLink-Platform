@@ -16,8 +16,8 @@ import java.util.ArrayList;
 import java.util.List;
 
 /**
- * 批量消费 → ClickHouse：手动提交 offset，写失败抛出、由 Kafka 重投（at-least-once），
- * 重复由 event_id + ReplacingMergeTree 幂等消化。
+ * 批量消费 → ClickHouse：写成功才提交 offset，重复由 event_id + ReplacingMergeTree 幂等消化。
+ * 写失败进程内重试 3 次后抛出；容器默认再试 9 次，耗尽只记日志并推进 offset，这一批即丢失（未接死信）。
  */
 @Component
 public class ClickEventBatchListener {
@@ -64,7 +64,7 @@ public class ClickEventBatchListener {
             }
         }
         if (last != null) {
-            throw last; // 不提交 offset，Kafka 重投
+            throw last; // 本次不提交 offset，交给容器的错误处理器
         }
         consumed.increment(batch.size());
         ack.acknowledge();

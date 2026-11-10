@@ -40,7 +40,7 @@ p99 = ms(r"\n\s+99%\s+([\d.]+\w+)")
 avg = ms(r"\n\s+Latency\s+([\d.]+\w+)")
 pmax = ms(r"\n\s+Latency\s+[\d.]+\w+\s+[\d.]+\w+\s+([\d.]+\w+)")
 reqs = raw(r"([\d,]+) requests in", "0")
-non23 = raw(r"(\d+) non-2xx or 3xx responses", "0")
+non23 = raw(r"Non-2xx or 3xx responses:\s*(\d+)", "0")
 line = (f"QPS={qps}  avg={avg}  p50={p50}  p75={p75}  p90={p90}  p99={p99}  "
         f"max={pmax}  requests={reqs}  non-2xx/3xx={non23}")
 err = re.search(r"Socket errors: connect (\d+), read (\d+), write (\d+), timeout (\d+)", TEXT)

@@ -71,7 +71,7 @@ n = max(c1 - c0, 1.0)
 print(f"{(s1 - s0) / n * 1000:.3f}ms/{int(c1 - c0)}次")
 PY
 )
-  NON302=$(grep -oE "[0-9]+ non-2xx or 3xx" "$TMP_DIR/curve-wrk.txt" | awk '{print $1}' | head -1); NON302=${NON302:-0}
+  NON302=$(grep -oE "Non-2xx or 3xx responses: [0-9]+" "$TMP_DIR/curve-wrk.txt" | awk '{print $NF}' | head -1); NON302=${NON302:-0}
   # 按字段名取值，不用"两锚点之间的贪婪 .*"：单位换成 us 时整条匹配会失效。
   field() { awk -v k="$1" '{for(i=1;i<=NF;i++){if(split($i,a,"=")==2 && a[1]==k){print a[2]; exit}}}'; }
   QPS=$(field QPS <<< "$PARSED"); P50=$(field p50 <<< "$PARSED")

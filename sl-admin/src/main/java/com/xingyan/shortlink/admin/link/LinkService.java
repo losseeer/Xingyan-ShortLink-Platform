@@ -1,5 +1,7 @@
 package com.xingyan.shortlink.admin.link;
 
+import com.xingyan.shortlink.common.util.Strings;
+
 import com.fasterxml.jackson.core.JsonProcessingException;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.xingyan.shortlink.admin.pool.ShortCodePoolService;
@@ -101,7 +103,7 @@ public class LinkService {
             throw new BizException(ErrorCode.VALIDATION_FAILED, HttpStatus.BAD_REQUEST,
                     "M1 supports redirect_type=1 (302) only");
         }
-        if (isBlank(req.channelId()) || isBlank(req.campaignId())) {
+        if (Strings.isBlank(req.channelId()) || Strings.isBlank(req.campaignId())) {
             throw new BizException(ErrorCode.VALIDATION_FAILED, HttpStatus.BAD_REQUEST,
                     "channel_id and campaign_id are required");
         }
@@ -232,7 +234,7 @@ public class LinkService {
     }
 
     private String allocateCode(String custom, long token) {
-        if (custom != null && !custom.isBlank()) {
+        if (Strings.notBlank(custom)) {
             String code = custom.trim();
             if (!CODE_PATTERN.matcher(code).matches()) {
                 throw new BizException(ErrorCode.VALIDATION_FAILED, HttpStatus.BAD_REQUEST,
@@ -382,9 +384,6 @@ public class LinkService {
         return "https://" + domains.effective() + "/" + code;
     }
 
-    private static boolean isBlank(String s) {
-        return s == null || s.isBlank();
-    }
 
     /** 频控阈值：null 表示用跳转侧全局默认，给了必须是正数。 */
     private static void validateRateLimit(Integer rateLimitPerMinute) {

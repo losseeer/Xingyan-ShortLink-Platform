@@ -1,5 +1,7 @@
 package com.xingyan.shortlink.mock.attribution;
 
+import com.xingyan.shortlink.common.util.Strings;
+
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.xingyan.shortlink.common.api.ApiResponse;
 import com.xingyan.shortlink.common.error.ErrorCode;
@@ -114,19 +116,19 @@ public class MockAttributionController {
         StringBuilder sql = new StringBuilder("SELECT tenant_id, campaign_id, channel_id, minute, pv, uv, valid_pv, bot_pv, batch_id "
                 + "FROM attribution_stat WHERE 1=1");
         java.util.List<Object> args = new java.util.ArrayList<>();
-        if (notBlank(from)) {
+        if (Strings.notBlank(from)) {
             sql.append(" AND minute >= ?");
             args.add(parseTime(from, "from"));
         }
-        if (notBlank(to)) {
+        if (Strings.notBlank(to)) {
             sql.append(" AND minute < ?");
             args.add(parseTime(to, "to"));
         }
-        if (notBlank(campaignId)) {
+        if (Strings.notBlank(campaignId)) {
             sql.append(" AND campaign_id = ?");
             args.add(campaignId.trim());
         }
-        if (notBlank(channelId)) {
+        if (Strings.notBlank(channelId)) {
             sql.append(" AND channel_id = ?");
             args.add(channelId.trim());
         }
@@ -172,7 +174,4 @@ public class MockAttributionController {
         registry.counter("xsl_mock_batch_total", "result", result).increment();
     }
 
-    private static boolean notBlank(String s) {
-        return s != null && !s.isBlank();
-    }
 }

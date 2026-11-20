@@ -1,5 +1,7 @@
 package com.xingyan.shortlink.mock.order;
 
+import com.xingyan.shortlink.common.util.Strings;
+
 import com.xingyan.shortlink.common.api.ApiResponse;
 import com.xingyan.shortlink.mock.MockRejectException;
 import io.micrometer.core.instrument.MeterRegistry;
@@ -58,19 +60,19 @@ public class MockOrderController {
         StringBuilder sql = new StringBuilder("SELECT order_id, click_id, channel_id, campaign_id, promoter_id, "
                 + "first_click_time, last_click_time, times_submitted, create_time FROM mock_order WHERE 1=1");
         List<Object> args = new ArrayList<>();
-        if (notBlank(campaignId)) {
+        if (Strings.notBlank(campaignId)) {
             sql.append(" AND campaign_id = ?");
             args.add(campaignId.trim());
         }
-        if (notBlank(clickId)) {
+        if (Strings.notBlank(clickId)) {
             sql.append(" AND click_id = ?");
             args.add(clickId.trim());
         }
-        if (notBlank(from)) {
+        if (Strings.notBlank(from)) {
             sql.append(" AND create_time >= ?");
             args.add(from.trim().replace('T', ' '));
         }
-        if (notBlank(to)) {
+        if (Strings.notBlank(to)) {
             sql.append(" AND create_time < ?");
             args.add(to.trim().replace('T', ' '));
         }
@@ -93,7 +95,4 @@ public class MockOrderController {
         registry.counter("xsl_mock_order_total", "result", result).increment();
     }
 
-    private static boolean notBlank(String s) {
-        return s != null && !s.isBlank();
-    }
 }

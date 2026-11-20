@@ -1,5 +1,7 @@
 package com.xingyan.shortlink.admin.link;
 
+import com.xingyan.shortlink.common.util.Strings;
+
 import com.xingyan.shortlink.common.admission.UrlAdmissionChecker;
 import com.xingyan.shortlink.common.error.ErrorCode;
 import com.xingyan.shortlink.common.route.RouteRule;
@@ -124,10 +126,10 @@ public class RouteRuleService {
         if (!ALLOWED_TARGETS.contains(target)) {
             throw bad("unknown target_type: " + r.targetType());
         }
-        if (!r.unconditional() && isBlank(r.conditionValue())) {
+        if (!r.unconditional() && Strings.isBlank(r.conditionValue())) {
             throw bad("condition_value is required for " + type);
         }
-        if (r.unconditional() && !isBlank(r.conditionValue())) {
+        if (r.unconditional() && !Strings.isBlank(r.conditionValue())) {
             throw bad("default rule must not carry condition_value");
         }
         switch (type) {
@@ -161,7 +163,7 @@ public class RouteRuleService {
             }
             case RouteRule.T_WX_URLLINK -> {
                 // 小程序页面路径占用 scheme_url 字段；必须有 H5 兜底页
-                if (isBlank(r.schemeUrl())) {
+                if (Strings.isBlank(r.schemeUrl())) {
                     throw bad("wx_urllink rule needs the mini-program path in scheme_url");
                 }
                 requireHttpUrl(r.targetUrl(), "target_url");
@@ -171,7 +173,7 @@ public class RouteRuleService {
     }
 
     private void requireHttpUrl(String url, String field) {
-        if (isBlank(url)) {
+        if (Strings.isBlank(url)) {
             throw bad(field + " is required for this target_type");
         }
         String reject = admission.check(url);
@@ -259,9 +261,6 @@ public class RouteRuleService {
         return h & Long.MAX_VALUE;
     }
 
-    private static boolean isBlank(String s) {
-        return s == null || s.isBlank();
-    }
 
     private static String lower(String s) {
         return s == null ? "" : s.trim().toLowerCase(Locale.ROOT);

@@ -1,5 +1,7 @@
 package com.xingyan.shortlink.jump;
 
+import com.xingyan.shortlink.common.util.Strings;
+
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.xingyan.shortlink.common.attribution.AttributionParamMerger;
 import com.xingyan.shortlink.common.event.ClickEvent;
@@ -192,9 +194,9 @@ abstract class JumpChain implements JumpResolver {
         ev.setOs(profile.device().key());
         ev.setProvince("");
         ev.setCity("");
-        ev.setChannelId(nullToEmpty(rc.channelId()));
-        ev.setCampaignId(nullToEmpty(rc.campaignId()));
-        ev.setPromoterId(nullToEmpty(rc.promoterId()));
+        ev.setChannelId(Strings.nullToEmpty(rc.channelId()));
+        ev.setCampaignId(Strings.nullToEmpty(rc.campaignId()));
+        ev.setPromoterId(Strings.nullToEmpty(rc.promoterId()));
         ev.setTraceId(traceId);
         ev.setUtmParams(utmParams(request));
         ev.setRiskScore(outcome.score());
@@ -235,9 +237,6 @@ abstract class JumpChain implements JumpResolver {
         return v == null ? "" : v;
     }
 
-    private static String nullToEmpty(String s) {
-        return s == null ? "" : s;
-    }
 
     private JumpDecision count(JumpDecision decision) {
         registry.counter("xsl_jump_requests_total", "outcome", decision.status().name().toLowerCase()).increment();

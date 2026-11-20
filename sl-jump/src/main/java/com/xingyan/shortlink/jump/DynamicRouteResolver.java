@@ -1,5 +1,7 @@
 package com.xingyan.shortlink.jump;
 
+import com.xingyan.shortlink.common.util.Strings;
+
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.xingyan.shortlink.common.id.SnowflakeIdGenerator;
 import com.xingyan.shortlink.common.route.RouteConfig;
@@ -97,13 +99,13 @@ public class DynamicRouteResolver extends JumpChain {
                 return target.get();
             }
             // 命中但目标残缺：跳过这条继续找，而不是返回跳向空地址的响应
-            counter("xsl_jump_route_rule_unusable_total", "type", nullToEmpty(rule.targetType()));
+            counter("xsl_jump_route_rule_unusable_total", "type", Strings.nullToEmpty(rule.targetType()));
         }
         return Target.h5(rc.originUrl());
     }
 
     private boolean matches(RouteRule rule, UaClassifier.Profile profile) {
-        return switch (nullToEmpty(rule.conditionType())) {
+        return switch (Strings.nullToEmpty(rule.conditionType())) {
             case RouteRule.UA_CONTAINER -> valueMatches(rule, profile.container().key());
             case RouteRule.DEVICE -> valueMatches(rule, profile.device().key());
             case RouteRule.GEO_PROVINCE -> false;
@@ -114,8 +116,8 @@ public class DynamicRouteResolver extends JumpChain {
     }
 
     private static boolean valueMatches(RouteRule rule, String actual) {
-        String value = nullToEmpty(rule.conditionValue()).toLowerCase(Locale.ROOT);
-        return switch (nullToEmpty(rule.conditionOp())) {
+        String value = Strings.nullToEmpty(rule.conditionValue()).toLowerCase(Locale.ROOT);
+        return switch (Strings.nullToEmpty(rule.conditionOp())) {
             case "eq" -> actual.equals(value.trim());
             case "in" -> {
                 for (String one : value.split(",")) {
@@ -146,7 +148,7 @@ public class DynamicRouteResolver extends JumpChain {
 
     /** 值形如 {@code ["2026-09-20","2026-09-30"]}，时间区间塞在通用三元组的值里，不单独加列。 */
     private static String[] splitRange(String raw) {
-        String trimmed = nullToEmpty(raw).trim();
+        String trimmed = Strings.nullToEmpty(raw).trim();
         if (!trimmed.startsWith("[") || !trimmed.endsWith("]")) {
             return null;
         }
@@ -192,7 +194,4 @@ public class DynamicRouteResolver extends JumpChain {
         return s.trim();
     }
 
-    private static String nullToEmpty(String s) {
-        return s == null ? "" : s;
-    }
 }

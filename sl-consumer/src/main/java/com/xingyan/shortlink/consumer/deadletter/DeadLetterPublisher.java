@@ -1,5 +1,7 @@
 package com.xingyan.shortlink.consumer.deadletter;
 
+import com.xingyan.shortlink.common.util.Strings;
+
 import io.micrometer.core.instrument.Counter;
 import io.micrometer.core.instrument.MeterRegistry;
 import org.apache.kafka.clients.consumer.ConsumerRecord;
@@ -64,13 +66,13 @@ public class DeadLetterPublisher {
         String value = record.value() == null ? null : String.valueOf(record.value());
         ProducerRecord<String, String> dlq = new ProducerRecord<>(topic, record.key(), value);
         dlq.headers().add(new RecordHeader(HEADER_ORIGIN_TOPIC,
-                nullToEmpty(record.topic()).getBytes(StandardCharsets.UTF_8)));
+                Strings.nullToEmpty(record.topic()).getBytes(StandardCharsets.UTF_8)));
         dlq.headers().add(new RecordHeader(HEADER_ORIGIN_PARTITION,
                 String.valueOf(record.partition()).getBytes(StandardCharsets.UTF_8)));
         dlq.headers().add(new RecordHeader(HEADER_ORIGIN_OFFSET,
                 String.valueOf(record.offset()).getBytes(StandardCharsets.UTF_8)));
         dlq.headers().add(new RecordHeader(HEADER_REASON,
-                nullToEmpty(reason).getBytes(StandardCharsets.UTF_8)));
+                Strings.nullToEmpty(reason).getBytes(StandardCharsets.UTF_8)));
         try {
             kafka.send(dlq).get(SEND_TIMEOUT_SECONDS, TimeUnit.SECONDS);
             published.increment();
@@ -88,9 +90,6 @@ public class DeadLetterPublisher {
         return topic;
     }
 
-    private static String nullToEmpty(String s) {
-        return s == null ? "" : s;
-    }
 
     /** 死信路径不该触发的测试场景用：一旦被调用就抛错，暴露"以为没失败其实失败了"的假设。 */
     public static final class NoOp extends DeadLetterPublisher {

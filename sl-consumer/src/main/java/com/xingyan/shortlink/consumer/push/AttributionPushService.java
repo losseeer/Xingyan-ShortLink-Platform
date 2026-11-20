@@ -50,7 +50,7 @@ public class AttributionPushService {
                           long queryMillis, String windowFrom, String windowTo) {
     }
 
-    private final ClickHouseWriter ch;
+    private final ClickHouseWriter clickHouse;
     private final ObjectMapper mapper;
     private final MeterRegistry registry;
     private final HttpClient http = HttpClient.newBuilder().connectTimeout(Duration.ofSeconds(3)).build();
@@ -59,10 +59,10 @@ public class AttributionPushService {
     private final int lookbackMinutes;
     private final String endpoint;
     private final String apiKey;
-    private final long tenantAllowList;
+    private final long pushTenantId;
     private final Duration timeout;
 
-    public AttributionPushService(ClickHouseWriter ch,
+    public AttributionPushService(ClickHouseWriter clickHouse,
                                   ObjectMapper mapper,
                                   MeterRegistry registry,
                                   @Value("${xsl.push.enabled:true}") boolean enabled,
@@ -72,7 +72,7 @@ public class AttributionPushService {
                                   @Value("${xsl.push.api-key:}") String apiKey,
                                   @Value("${xsl.push.tenant-id:1001}") long tenantId,
                                   @Value("${xsl.push.timeout-ms:5000}") int timeoutMs) {
-        this.ch = ch;
+        this.clickHouse = clickHouse;
         this.mapper = mapper;
         this.registry = registry;
         this.enabled = enabled;
@@ -85,7 +85,7 @@ public class AttributionPushService {
         }
         this.endpoint = endpoint == null ? "" : endpoint.trim();
         this.apiKey = apiKey == null ? "" : apiKey.trim();
-        this.tenantAllowList = tenantId;
+        this.pushTenantId = tenantId;
         this.timeout = Duration.ofMillis(Math.max(timeoutMs, 500));
     }
 
@@ -165,10 +165,10 @@ public class AttributionPushService {
             log.warn("[push] 没配 xsl.push.endpoint / api-key，回传未启用（本轮 tenant={} 未投递）", tenant);
             return Result.ERROR;
         }
-        if (tenant != tenantAllowList) {
+        if (tenant != pushTenantId) {
             // 本部署只配一把 key、一个租户；越界的批次宁可不推，也不带一个对端无法对齐身份的租户号出去
             log.info("[push] 租户 {} 不在本部署的推送身份内（只推 {}），这一批跳过 items={}",
-                    tenant, tenantAllowList, stats.size());
+                    tenant, pushTenantId, stats.size());
             count("skipped", 1);
             return Result.SKIPPED;
         }
@@ -245,13 +245,13 @@ public class AttributionPushService {
                 + " countIf(is_bot = 0 AND bitAnd(risk_flags, "
                 + com.xingyan.shortlink.common.risk.RiskRuleType.RATE_OVER.bit()
                 + ") = 0) AS valid_pv, countIf(is_bot = 1) AS bot_pv"
-                + " FROM " + ch.database() + ".click_event FINAL"
+                + " FROM " + clickHouse.database() + ".click_event FINAL"
                 + " WHERE click_time >= '" + CH_TS.format(from) + "' AND click_time < '" + CH_TS.format(to) + "'"
                 + " AND campaign_id != ''"
                 + " GROUP BY tenant_id, campaign_id, channel_id, minute"
                 + " ORDER BY tenant_id, minute, campaign_id, channel_id";
         Map<Long, List<AttributionStat>> byTenant = new TreeMap<>();
-        for (Map<String, Object> row : ch.rows(sql)) {
+        for (Map<String, Object> row : clickHouse.rows(sql)) {
             AttributionStat stat = new AttributionStat(
                     String.valueOf(row.getOrDefault("campaign_id", "")),
                     String.valueOf(row.getOrDefault("channel_id", "")),

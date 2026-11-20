@@ -1,5 +1,7 @@
 package com.xingyan.shortlink.consumer.clickhouse;
 
+import com.xingyan.shortlink.common.util.Strings;
+
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.fasterxml.jackson.databind.node.ObjectNode;
 import com.xingyan.shortlink.common.event.ClickEvent;
@@ -174,30 +176,27 @@ public class ClickHouseWriter {
 
     private ObjectNode toRow(ClickEvent e) {
         ObjectNode n = mapper.createObjectNode();
-        n.put("event_id", nz(e.getEventId()));
-        n.put("short_code", nz(e.getShortCode()));
-        n.put("click_id", nz(e.getClickId()));
+        n.put("event_id", Strings.nullToEmpty(e.getEventId()));
+        n.put("short_code", Strings.nullToEmpty(e.getShortCode()));
+        n.put("click_id", Strings.nullToEmpty(e.getClickId()));
         n.put("click_time", CH_DT.format(Instant.ofEpochSecond(e.getClickTime())));
-        n.put("ip_hash", nz(e.getIpHash()));
-        n.put("user_agent", nz(e.getUserAgent()));
-        n.put("referer", nz(e.getReferer()));
-        n.put("device_type", nz(e.getDeviceType()));
-        n.put("os", nz(e.getOs()));
-        n.put("province", nz(e.getProvince()));
-        n.put("city", nz(e.getCity()));
-        n.put("channel_id", nz(e.getChannelId()));
-        n.put("campaign_id", nz(e.getCampaignId()));
-        n.put("promoter_id", nz(e.getPromoterId()));
-        n.put("utm_params", nz(e.getUtmParams()));
+        n.put("ip_hash", Strings.nullToEmpty(e.getIpHash()));
+        n.put("user_agent", Strings.nullToEmpty(e.getUserAgent()));
+        n.put("referer", Strings.nullToEmpty(e.getReferer()));
+        n.put("device_type", Strings.nullToEmpty(e.getDeviceType()));
+        n.put("os", Strings.nullToEmpty(e.getOs()));
+        n.put("province", Strings.nullToEmpty(e.getProvince()));
+        n.put("city", Strings.nullToEmpty(e.getCity()));
+        n.put("channel_id", Strings.nullToEmpty(e.getChannelId()));
+        n.put("campaign_id", Strings.nullToEmpty(e.getCampaignId()));
+        n.put("promoter_id", Strings.nullToEmpty(e.getPromoterId()));
+        n.put("utm_params", Strings.nullToEmpty(e.getUtmParams()));
         n.put("risk_score", e.getRiskScore());
         n.put("is_bot", e.getIsBot());
         n.put("risk_flags", e.getRiskFlags());
-        n.put("feature_version", nz(e.getFeatureVersion()));
+        n.put("feature_version", Strings.nullToEmpty(e.getFeatureVersion()));
         n.put("tenant_id", e.getTenantId());
         return n;
     }
 
-    private static String nz(String s) {
-        return s == null ? "" : s;
-    }
 }

@@ -1,5 +1,7 @@
 package com.xingyan.shortlink.common.attribution;
 
+import com.xingyan.shortlink.common.util.Strings;
+
 import java.time.LocalDateTime;
 import java.time.ZoneOffset;
 import java.time.format.DateTimeFormatter;
@@ -35,8 +37,8 @@ public final class AttributionBatchCodec {
                 sb.append(',');
             }
             AttributionStat s = sorted.get(i);
-            sb.append(nz(s.campaignId())).append('|')
-              .append(nz(s.channelId())).append('|')
+            sb.append(Strings.nullToEmpty(s.campaignId())).append('|')
+              .append(Strings.nullToEmpty(s.channelId())).append('|')
               .append(s.minute().toEpochSecond(ZoneOffset.UTC)).append('|')
               .append(s.pv()).append('|')
               .append(s.uv()).append('|')
@@ -80,9 +82,5 @@ public final class AttributionBatchCodec {
 
     public static String sha1Hex(String text) {
         return com.xingyan.shortlink.common.hash.ContentDigest.sha1Hex(text);
-    }
-
-    private static String nz(String s) {
-        return s == null ? "" : s;
     }
 }

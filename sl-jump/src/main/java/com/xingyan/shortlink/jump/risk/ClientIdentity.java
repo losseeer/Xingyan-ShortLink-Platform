@@ -1,5 +1,7 @@
 package com.xingyan.shortlink.jump.risk;
 
+import com.xingyan.shortlink.common.util.Strings;
+
 import jakarta.servlet.http.HttpServletRequest;
 
 import java.nio.charset.StandardCharsets;
@@ -22,14 +24,14 @@ public final class ClientIdentity {
             return "";
         }
         String real = request.getHeader("X-Real-IP");
-        if (notBlank(real)) {
+        if (Strings.notBlank(real)) {
             return real.trim();
         }
         String xff = request.getHeader("X-Forwarded-For");
-        if (notBlank(xff)) {
+        if (Strings.notBlank(xff)) {
             String[] hops = xff.split(",", -1);
             String last = hops[hops.length - 1].trim();
-            if (notBlank(last)) {
+            if (Strings.notBlank(last)) {
                 return last;
             }
         }
@@ -52,7 +54,4 @@ public final class ClientIdentity {
         }
     }
 
-    private static boolean notBlank(String s) {
-        return s != null && !s.isBlank();
-    }
 }

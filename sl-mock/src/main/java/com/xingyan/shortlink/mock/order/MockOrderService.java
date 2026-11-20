@@ -1,5 +1,7 @@
 package com.xingyan.shortlink.mock.order;
 
+import com.xingyan.shortlink.common.util.Strings;
+
 import com.xingyan.shortlink.common.error.ErrorCode;
 import com.xingyan.shortlink.mock.MockRejectException;
 import org.slf4j.Logger;
@@ -43,7 +45,7 @@ public class MockOrderService {
         int touched = jdbc.update("INSERT INTO mock_order (order_id, click_id, channel_id, campaign_id, promoter_id, "
                         + "first_click_time, last_click_time) VALUES (?, ?, ?, ?, ?, ?, ?) "
                         + "ON DUPLICATE KEY UPDATE times_submitted = times_submitted + 1",
-                orderId, clickId, orEmpty(order.channelId()), orEmpty(order.campaignId()), orEmpty(order.promoterId()),
+                orderId, clickId, Strings.nullToEmpty(order.channelId()), Strings.nullToEmpty(order.campaignId()), Strings.nullToEmpty(order.promoterId()),
                 order.firstClickTime(), order.lastClickTime());
         Integer times = jdbc.queryForObject("SELECT times_submitted FROM mock_order WHERE order_id = ?",
                 Integer.class, orderId);
@@ -64,7 +66,4 @@ public class MockOrderService {
         return s == null ? "" : s.trim();
     }
 
-    private static String orEmpty(String s) {
-        return s == null ? "" : s;
-    }
 }

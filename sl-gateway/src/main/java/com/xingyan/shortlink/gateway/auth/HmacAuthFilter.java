@@ -1,5 +1,7 @@
 package com.xingyan.shortlink.gateway.auth;
 
+import com.xingyan.shortlink.common.util.Strings;
+
 import com.xingyan.shortlink.common.error.ErrorCode;
 import com.xingyan.shortlink.common.security.HmacSigner;
 import org.springframework.beans.factory.annotation.Value;
@@ -57,7 +59,7 @@ public class HmacAuthFilter implements WebFilter, Ordered {
         String timestamp = headers.getFirst(HmacSigner.HEADER_TIMESTAMP);
         String nonce = headers.getFirst(HmacSigner.HEADER_NONCE);
         String signature = headers.getFirst(HmacSigner.HEADER_SIGNATURE);
-        if (isBlank(apiKey) || isBlank(timestamp) || isBlank(nonce) || isBlank(signature)) {
+        if (Strings.isBlank(apiKey) || Strings.isBlank(timestamp) || Strings.isBlank(nonce) || Strings.isBlank(signature)) {
             return reject(exchange, "missing signature headers");
         }
         long ts;
@@ -131,7 +133,4 @@ public class HmacAuthFilter implements WebFilter, Ordered {
                 .wrap(json.getBytes(StandardCharsets.UTF_8))));
     }
 
-    private static boolean isBlank(String s) {
-        return s == null || s.isBlank();
-    }
 }

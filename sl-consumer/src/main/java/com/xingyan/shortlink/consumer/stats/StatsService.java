@@ -49,14 +49,14 @@ public class StatsService {
             + "countIf(is_bot = 0 AND bitAnd(risk_flags, " + RATE_OVER_BIT + ") = 0) AS valid_pv, "
             + "countIf(bitAnd(risk_flags, " + RATE_OVER_BIT + ") = 1) AS blocked_pv, countIf(is_bot = 1) AS bot_pv";
 
-    private final ClickHouseWriter ch;
+    private final ClickHouseWriter clickHouse;
     private final int defaultWindowHours;
     private final int maxWindowDays;
 
-    public StatsService(ClickHouseWriter ch,
+    public StatsService(ClickHouseWriter clickHouse,
                         @Value("${xsl.stats.default-window-hours:24}") int defaultWindowHours,
                         @Value("${xsl.stats.max-window-days:31}") int maxWindowDays) {
-        this.ch = ch;
+        this.clickHouse = clickHouse;
         this.defaultWindowHours = Math.max(1, defaultWindowHours);
         this.maxWindowDays = Math.max(1, maxWindowDays);
     }
@@ -227,7 +227,7 @@ public class StatsService {
     // ---------------------------------------------------------------- 公共片段
 
     private String table() {
-        return ch.database() + ".click_event";
+        return clickHouse.database() + ".click_event";
     }
 
     private String window(StatsWindow w) {
@@ -319,7 +319,7 @@ public class StatsService {
 
     private List<Map<String, Object>> rows(String sql) {
         try {
-            return ch.rows(sql);
+            return clickHouse.rows(sql);
         } catch (java.io.IOException | InterruptedException e) {
             if (e instanceof InterruptedException) {
                 Thread.currentThread().interrupt();

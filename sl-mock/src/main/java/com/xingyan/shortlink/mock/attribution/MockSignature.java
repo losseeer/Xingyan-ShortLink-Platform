@@ -1,5 +1,7 @@
 package com.xingyan.shortlink.mock.attribution;
 
+import com.xingyan.shortlink.common.util.Strings;
+
 import com.xingyan.shortlink.common.security.HmacSigner;
 
 /**
@@ -24,7 +26,7 @@ public final class MockSignature {
 
     public static Result verify(String expectedKey, String apiKey, String timestamp, String nonce,
                                 String signature, String method, String path, byte[] body, long nowMillis) {
-        if (isBlank(apiKey) || isBlank(timestamp) || isBlank(nonce) || isBlank(signature)) {
+        if (Strings.isBlank(apiKey) || Strings.isBlank(timestamp) || Strings.isBlank(nonce) || Strings.isBlank(signature)) {
             return Result.fail("缺少签名头");
         }
         long ts;
@@ -47,7 +49,4 @@ public final class MockSignature {
         return Result.pass();
     }
 
-    private static boolean isBlank(String s) {
-        return s == null || s.isBlank();
-    }
 }

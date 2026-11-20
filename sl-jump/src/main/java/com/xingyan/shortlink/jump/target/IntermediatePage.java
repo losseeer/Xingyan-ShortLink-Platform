@@ -28,7 +28,9 @@ public final class IntermediatePage {
                     "var landing=" + js(landing) + ";"
                             + "var left=false;"
                             + "function mark(){left=true;}"
-                            + "document.addEventListener('visibilitychange',mark);"
+                            // visibilitychange 在标签页切回、页面重新可见时也会触发；只有真正隐藏才算离开，
+                            // 否则 App 没唤起、用户只是切了一下标签页，2.5s 后 H5 兜底就不执行，卡在中间页。
+                            + "document.addEventListener('visibilitychange',function(){if(document.hidden)mark();});"
                             + "window.addEventListener('pagehide',mark);"
                             + "window.location.href=" + js(scheme) + ";"
                             + "setTimeout(function(){if(!left){window.location.replace(landing);}},"

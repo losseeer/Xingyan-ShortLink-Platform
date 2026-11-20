@@ -14,8 +14,9 @@ import java.util.Locale;
  * 位与分数是两件事：位回答"发生了什么事实"，分数只是这些事实的加总，用于展示与排序。
  * {@code is_bot} 看分数阈值，看板分类看位；反过来拿分数当"被拦下"是错的。
  *
- * bit0 不归本类管：被频控拦下由 {@code JumpChain} 直接置位。若让它跟规则表的 {@code enabled} 挂钩，
- * 改一行配置就能让"这一击被拦过"从数据里消失。所以规则表只管超频贡献多少分。
+ * bit0（被频控拦下）由本类按 {@code rateLimited} 参数无条件置位（见 evaluate 末段），与规则表的
+ * {@code enabled}、分值都无关——那样改一行配置就能让"这一击被拦过"从数据里消失。
+ * 规则表里的 rate_over 只决定这一事实贡献多少分，不决定事实位本身。
  */
 public final class RiskScorer {
 

@@ -29,7 +29,7 @@ import java.util.List;
 import java.util.Map;
 
 /**
- * 归因回传入口。写侧 POST /batches 走 HMAC 验签加时间戳窗口，不查 nonce——同批内容重投由 batch_id 幂等吸收。
+ * 归因回传入口。写侧 POST /batches 走 HMAC 验签加时间戳窗口；不做 nonce 去重缓存，同批重投由 batch_id 幂等吸收（nonce 仍参与签名串）。
  * 读侧 GET 供对账取数，不鉴权：服务仅绑本机与内网，只含聚合值。
  */
 @RestController

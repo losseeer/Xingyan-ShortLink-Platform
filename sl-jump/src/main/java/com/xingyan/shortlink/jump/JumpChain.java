@@ -31,8 +31,8 @@ import java.util.Optional;
 import java.util.UUID;
 
 /**
- * 跳转决策链：路由 → status/expire → 频控 → access_limit 扣减 → UA 分类 → 一级决策
- * → 归因拼接 → ClickEvent → 响应形态映射。
+ * 跳转决策链：路由 → status/expire → UA 分类 → 频控 → access_limit 扣减 → 一级决策
+ * → 归因拼接 → ClickEvent → 响应形态映射（与实际 resolve() 顺序一致）。
  *
  * 两个子类（{@link Direct302Resolver} / {@link DynamicRouteResolver}）由 {@code xsl.jump.mode}
  * 条件装配选一个，共用这一条链路：频控排在配额之前、被拦仍发事件、冷重建按快照播种这些口径
@@ -131,7 +131,7 @@ abstract class JumpChain implements JumpResolver {
                 AttributionParamMerger.merge(target.landingForAttribution(), attrs, idGenerator);
         String urlLink = target.kind() == TargetKind.WX_URLLINK
                 ? urlLinkProvider.create(target.path(), merged.url()) : null;
-        // 评分在目标全部决定完之后才做，结果只进事件、不进响应：本期只标记不处置
+        // 评分在目标全部决定完之后才做，结果只进事件、不进响应：仅作标记，不参与跳转拦截决策
         publish(buildEvent(code, rc, merged.clickId(), merged.traceId(), ipHash, request, profile,
                 ua.fingerprint(), risk.evaluate(userAgent, header(request, "Referer"), ip, false)));
         return count(deliver(target, merged.url(), urlLink));

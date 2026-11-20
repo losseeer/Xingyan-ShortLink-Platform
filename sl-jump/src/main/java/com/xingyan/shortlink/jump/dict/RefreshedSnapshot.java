@@ -80,6 +80,6 @@ public abstract class RefreshedSnapshot<T> {
         return current;
     }
 
-    /** 读库并编译。读不到或编不出时返回 {@link #current()} 并自行计数，不许抛穿请求线程。 */
+    /** 读库并编译。读不到或编不出时返回当前值（{@code current}）并自行计数，不许抛穿请求线程。 */
     protected abstract T load();
 }

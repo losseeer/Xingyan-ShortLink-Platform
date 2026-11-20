@@ -115,9 +115,12 @@ public class UaFeatureSource extends RefreshedSnapshot<UaClassifier> {
                 continue;
             }
             String key = row.key() == null ? "" : row.key().trim().toLowerCase(java.util.Locale.ROOT);
+            // 必须用 isKnown() 而不是 fromKey().isPresent()：unknown 是枚举里的兜底值、fromKey 会认它，
+            // 但 UaClassifier 构造时显式拒绝 unknown。若让 unknown 行进到这里，编译出的表会在构造时抛异常，
+            // 被 load() 的 catch 吞掉后整份刷新静默丢弃——一行脏数据让动态路由永久停在旧版本。
             boolean known = dim.equals(UaFeatureContract.DIM_CONTAINER)
-                    ? UaContainer.fromKey(key).isPresent()
-                    : UaDevice.fromKey(key).isPresent();
+                    ? UaContainer.isKnown(key)
+                    : UaDevice.isKnown(key);
             if (!known || row.tokens() == null || row.tokens().isBlank()) {
                 registry.counter("xsl_jump_ua_feature_unusable_total", "dim", dim).increment();
                 log.warn("[ua] 特征行不可用（{} / {}）：key 不在词汇表里或 tokens 为空，已跳过", dim, key);

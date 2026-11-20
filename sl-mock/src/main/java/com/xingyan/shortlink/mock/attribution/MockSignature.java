@@ -4,7 +4,7 @@ import com.xingyan.shortlink.common.security.HmacSigner;
 
 /**
  * 回传请求的签名核验，独立成类便于逐条单测覆盖。
- * 不查 nonce：同批内容重投由 batch_id 幂等吸收。
+ * 不做 nonce 去重缓存（同批重投由 batch_id 幂等吸收）；nonce 仍须非空并参与签名串，不是可省略的字段。
  */
 public final class MockSignature {
 

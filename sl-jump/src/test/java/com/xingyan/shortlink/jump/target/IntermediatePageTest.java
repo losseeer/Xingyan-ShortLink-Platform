@@ -24,6 +24,8 @@ class IntermediatePageTest {
         assertTrue(html.contains("window.location.href='xyapp://open/order?id=9'"), html);
         assertTrue(html.contains("setTimeout(function(){if(!left){window.location.replace("), html);
         assertTrue(html.contains("2500"), html);
+        // visibilitychange 只在页面真正隐藏时置位：切到别的标签再切回来不该取消 H5 兜底
+        assertTrue(html.contains("visibilitychange',function(){if(document.hidden)mark();}"), html);
         // href 里的 & 要按 HTML 语境转义，否则属性会被截断
         assertTrue(html.contains("<a href=\"https://mock.ticketsales.test/dl?channel_id=ch-wx&amp;xy_click_id=c1\">"), html);
     }

@@ -23,7 +23,7 @@ import java.util.regex.Pattern;
 @Service
 public class StatsService {
 
-    /** 短码形态，放宽到 1–32 是为了让空串也被拒。 */
+    /** 短码形态 1–32 位：下限 1 拒绝空串，上限 32 兼容历史/自定义码（实际生成的是 7 位）。 */
     private static final Pattern CODE = Pattern.compile("^[0-9a-zA-Z]{1,32}$");
     /** 活动/渠道/推广者 id：允许点、下划线、冒号、连字符。 */
     private static final Pattern ID = Pattern.compile("^[0-9a-zA-Z_.:-]{1,64}$");
@@ -106,7 +106,7 @@ public class StatsService {
             try {
                 return LocalDateTime.parse(v, fmt);
             } catch (DateTimeParseException ignored) {
-                // 换下一个形态
+                // 依次尝试多种格式，全失败才在循环结束后统一报错
             }
         }
         throw new StatsRequestException(field + " 时间格式不对（要 'YYYY-MM-DD HH:MM:SS' 或 ISO）");

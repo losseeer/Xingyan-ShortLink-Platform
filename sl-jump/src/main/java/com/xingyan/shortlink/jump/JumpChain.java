@@ -20,6 +20,8 @@ import com.xingyan.shortlink.jump.target.TargetKind;
 import com.xingyan.shortlink.jump.target.UrlLinkProvider;
 import io.micrometer.core.instrument.MeterRegistry;
 import jakarta.servlet.http.HttpServletRequest;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
 import org.springframework.http.HttpStatus;
 
 import java.time.LocalDateTime;
@@ -40,6 +42,8 @@ import java.util.UUID;
  * 一律复用这条已拼好的串，所以一次点击只有一个 click_id。{@code app_scheme} 的 scheme 不拼。
  */
 abstract class JumpChain implements JumpResolver {
+
+    private static final Logger log = LoggerFactory.getLogger(JumpChain.class);
 
     private final RouteRepository routes;
     private final AccessCounter accessCounter;
@@ -162,7 +166,11 @@ abstract class JumpChain implements JumpResolver {
         try {
             clickEvents.publish(event);
         } catch (Exception e) {
+            // 事件发布失败不能被吞掉：302 照常返回但点击永久丢失，调用方与运维都无感知。
+            // 通常 Producer 内部已吞异常转 WAL 不会走到这里；真到这里说明连兜底都失败，必须留堆栈。
             registry.counter("xsl_jump_clickevent_total", "result", "build_error").increment();
+            log.error("[jump] ClickEvent 发布失败 code={} clickId={} eventId={}",
+                    event.getShortCode(), event.getClickId(), event.getEventId(), e);
         }
     }
 

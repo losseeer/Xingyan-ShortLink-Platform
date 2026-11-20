@@ -78,7 +78,7 @@ public class UaFeatureSource extends RefreshedSnapshot<UaClassifier> {
             rows = jdbc.query(SELECT, (rs, i) -> new Row(rs.getString(1), rs.getString(2), rs.getString(3)));
         } catch (RuntimeException e) {
             registry.counter(METRIC, "result", "stale").increment();
-            log.warn("[ua] 特征表读取失败，沿用上一份（fingerprint={}）：{}", current.fingerprint(), e.getMessage());
+            log.warn("[ua] 特征表读取失败，沿用上一份（fingerprint={}）：{}", current.fingerprint(), e.getMessage(), e);
             return current;
         }
         UaClassifier next;
@@ -86,7 +86,7 @@ public class UaFeatureSource extends RefreshedSnapshot<UaClassifier> {
             next = compile(rows);
         } catch (RuntimeException e) {
             registry.counter(METRIC, "result", "invalid").increment();
-            log.warn("[ua] 特征表编译失败，沿用上一份（fingerprint={}）：{}", current.fingerprint(), e.getMessage());
+            log.warn("[ua] 特征表编译失败，沿用上一份（fingerprint={}）：{}", current.fingerprint(), e.getMessage(), e);
             return current;
         }
         if (!next.fingerprint().equals(current.fingerprint())) {

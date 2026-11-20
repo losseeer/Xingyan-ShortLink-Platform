@@ -76,7 +76,7 @@ public class AccessCounter {
                     String.valueOf(seed), String.valueOf(KEY_TTL_SECONDS));
         } catch (Exception e) {
             registry.counter("xsl_jump_access_counter_total", "result", "degraded_allow").increment();
-            log.warn("[jump] 配额扣减不可用，本次放行 code={}: {}", code, e.toString());
+            log.warn("[jump] 配额扣减不可用，本次放行 code={}: {}", code, e.toString(), e);
             return null;
         }
     }
@@ -94,7 +94,7 @@ public class AccessCounter {
                     "SELECT access_used, access_used_at FROM link_route WHERE short_code = ?", code);
             row = rows.isEmpty() ? null : rows.get(0);
         } catch (Exception e) {
-            log.warn("[jump] 读配额快照失败，按满额重建 code={}: {}", code, e.toString());
+            log.warn("[jump] 读配额快照失败，按满额重建 code={}: {}", code, e.toString(), e);
             row = null;
         }
         if (row == null || row.get("access_used_at") == null) {

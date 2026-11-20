@@ -6,4 +6,9 @@ public class StatsBackendException extends RuntimeException {
     public StatsBackendException(String message) {
         super(message);
     }
+
+    /** 保留 cause：否则排障日志只剩一行文字，看不出是连接超时、口令错还是查询异常。 */
+    public StatsBackendException(String message, Throwable cause) {
+        super(message, cause);
+    }
 }

@@ -84,7 +84,7 @@ public final class DictStore {
         try {
             redis.convertAndSend(RiskContract.EVICT_CHANNEL, RiskContract.EVICT_PAYLOAD);
         } catch (RuntimeException e) {
-            log.warn("{} 失效广播发送失败（内容已保存，jump 侧到 refresh-seconds 上限后自行刷新）：{}", tag, e.getMessage());
+            log.warn("{} 失效广播发送失败（内容已保存，jump 侧到 refresh-seconds 上限后自行刷新）：{}", tag, e.getMessage(), e);
         }
     }
 }

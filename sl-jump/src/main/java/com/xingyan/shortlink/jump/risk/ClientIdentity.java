@@ -4,6 +4,7 @@ import jakarta.servlet.http.HttpServletRequest;
 
 import java.nio.charset.StandardCharsets;
 import java.security.MessageDigest;
+import java.security.NoSuchAlgorithmException;
 import java.util.Base64;
 
 /**
@@ -44,8 +45,10 @@ public final class ClientIdentity {
             byte[] digest = MessageDigest.getInstance("SHA-256")
                     .digest((salt + "|" + ip).getBytes(StandardCharsets.UTF_8));
             return Base64.getEncoder().withoutPadding().encodeToString(digest).substring(0, 16);
-        } catch (Exception e) {
-            return "";
+        } catch (NoSuchAlgorithmException e) {
+            // SHA-256 是平台必备算法：拿不到就不能静默返回空串——那会让所有 IP 共用 (code,"") 频控键、
+            // 点击明细的脱敏列失效，而系统毫无感知。这里 fail-fast 把配置错误暴露出来。
+            throw new IllegalStateException("SHA-256 unavailable; ip_hash cannot be computed safely", e);
         }
     }
 

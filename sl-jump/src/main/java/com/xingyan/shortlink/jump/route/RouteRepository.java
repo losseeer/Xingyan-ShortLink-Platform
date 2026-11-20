@@ -108,7 +108,7 @@ public class RouteRepository {
                 nullMarked = Boolean.TRUE.equals(redis.hasKey("sl:r:nx:" + code));
             }
         } catch (Exception e) {
-            log.warn("[jump] Redis 不可读，本次直连 DB 回源 code={}: {}", code, e.toString());
+            log.warn("[jump] Redis 不可读，本次直连 DB 回源 code={}: {}", code, e.toString(), e);
         }
         if (json != null) {
             hitRedis.increment();
@@ -125,7 +125,7 @@ public class RouteRepository {
         } catch (Exception e) {
             // 不动 Redis：空值标记也不写，恢复后下一击自然回源。
             dbError.increment();
-            log.warn("[jump] 回源失败，本次按未命中处理且不缓存 code={}: {}", code, e.toString());
+            log.warn("[jump] 回源失败，本次按未命中处理且不缓存 code={}: {}", code, e.toString(), e);
             return new Outcome(Optional.empty(), false);
         }
         if (rows.isEmpty()) {

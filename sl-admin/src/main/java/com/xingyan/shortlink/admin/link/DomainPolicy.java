@@ -86,7 +86,7 @@ public class DomainPolicy {
             return picked;
         } catch (RuntimeException e) {
             count("fallback");
-            log.warn("[domain] 读 domain_pool 失败，沿用上一次的值 {}：{}", cached, e.getMessage());
+            log.warn("[domain] 读 domain_pool 失败，沿用上一次的值 {}：{}", cached, e.getMessage(), e);
             return cached == null ? fallbackDomain : cached;
         }
     }

@@ -42,9 +42,12 @@ public class StatsService {
      *
      * 一条既被拦下又被判成 bot 的点击同时计入 blocked_pv 与 bot_pv，故 valid + blocked + bot >= pv。
      */
+    // bitAnd 的掩码必须引用位契约常量：写死 1 会在位定义调整后静默算错"被拦/有效"分类，编译和测试都发现不了。
+    private static final int RATE_OVER_BIT = com.xingyan.shortlink.common.risk.RiskRuleType.RATE_OVER.bit();
+
     private static final String AGG = "count() AS pv, uniqExact(ip_hash) AS uv, "
-            + "countIf(is_bot = 0 AND bitAnd(risk_flags, 1) = 0) AS valid_pv, "
-            + "countIf(bitAnd(risk_flags, 1) = 1) AS blocked_pv, countIf(is_bot = 1) AS bot_pv";
+            + "countIf(is_bot = 0 AND bitAnd(risk_flags, " + RATE_OVER_BIT + ") = 0) AS valid_pv, "
+            + "countIf(bitAnd(risk_flags, " + RATE_OVER_BIT + ") = 1) AS blocked_pv, countIf(is_bot = 1) AS bot_pv";
 
     private final ClickHouseWriter ch;
     private final int defaultWindowHours;
@@ -191,7 +194,7 @@ public class StatsService {
         // uv 是 uniqExact，不能由分组值相加得出，所以容器维度单开一条查询
         List<Map<String, Object>> containers = new ArrayList<>();
         for (Map<String, Object> r : rows("SELECT device_type, count() AS pv, "
-                + "countIf(bitAnd(risk_flags, 1) = 1) AS blocked_pv FROM " + table() + " FINAL WHERE " + where
+                + "countIf(bitAnd(risk_flags, " + RATE_OVER_BIT + ") = 1) AS blocked_pv FROM " + table() + " FINAL WHERE " + where
                 + " GROUP BY device_type ORDER BY pv DESC")) {
             Map<String, Object> one = new LinkedHashMap<>();
             one.put("device_type", str(r, "device_type"));
@@ -321,7 +324,7 @@ public class StatsService {
             if (e instanceof InterruptedException) {
                 Thread.currentThread().interrupt();
             }
-            throw new StatsBackendException("ClickHouse 查询失败: " + e.getMessage());
+            throw new StatsBackendException("ClickHouse 查询失败: " + e.getMessage(), e);
         }
     }
 

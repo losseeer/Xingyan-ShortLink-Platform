@@ -76,7 +76,7 @@ public class MockAttributionController {
             batch = mapper.readValue(raw, AttributionBatch.class);
         } catch (Exception e) {
             count("rejected_json");
-            log.warn("[mock] 回传体解析失败: {}", e.toString());
+            log.warn("[mock] 回传体解析失败: {}", e.toString(), e);
             return body(HttpStatus.BAD_REQUEST, ErrorCode.VALIDATION_FAILED, "请求体不是合法的 batch JSON");
         }
         if (batch.tenantId() != service.tenantId()) {

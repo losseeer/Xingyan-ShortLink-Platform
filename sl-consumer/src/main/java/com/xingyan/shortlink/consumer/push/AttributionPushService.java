@@ -186,7 +186,7 @@ public class AttributionPushService {
             // body 只生成一次：签名要覆盖发出去的那串字节
             body = mapper.writeValueAsBytes(envelope);
         } catch (Exception e) {
-            log.error("[push] batch 序列化失败 tenant={}: {}", tenant, e.toString());
+            log.error("[push] batch 序列化失败 tenant={}: {}", tenant, e.toString(), e);
             count("error", 1);
             return Result.ERROR;
         }
@@ -233,7 +233,7 @@ public class AttributionPushService {
             return Result.ERROR;
         } catch (Exception e) {
             count("error", 1);
-            log.warn("[push] 投递异常 batch_id={}: {}", batchId, e.toString());
+            log.warn("[push] 投递异常 batch_id={}: {}", batchId, e.toString(), e);
             return Result.ERROR;
         }
     }
@@ -242,7 +242,9 @@ public class AttributionPushService {
     private Map<Long, List<AttributionStat>> aggregate(LocalDateTime from, LocalDateTime to) throws Exception {
         String sql = "SELECT tenant_id, campaign_id, channel_id, toStartOfMinute(click_time) AS minute,"
                 + " count() AS pv, uniqExact(ip_hash) AS uv,"
-                + " countIf(is_bot = 0 AND bitAnd(risk_flags, 1) = 0) AS valid_pv, countIf(is_bot = 1) AS bot_pv"
+                + " countIf(is_bot = 0 AND bitAnd(risk_flags, "
+                + com.xingyan.shortlink.common.risk.RiskRuleType.RATE_OVER.bit()
+                + ") = 0) AS valid_pv, countIf(is_bot = 1) AS bot_pv"
                 + " FROM " + ch.database() + ".click_event FINAL"
                 + " WHERE click_time >= '" + CH_TS.format(from) + "' AND click_time < '" + CH_TS.format(to) + "'"
                 + " AND campaign_id != ''"

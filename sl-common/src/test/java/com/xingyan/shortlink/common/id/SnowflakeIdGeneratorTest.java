@@ -16,6 +16,21 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 
 class SnowflakeIdGeneratorTest {
 
+    private static long nodeOf(long id) {
+        return (id >> 12) & 0x3FF; // node 位在 bit12..21
+    }
+
+    @Test
+    void forInstanceIsStableAndNeighbouringIdentitiesGetDifferentNodes() {
+        long a1 = nodeOf(SnowflakeIdGenerator.forInstance("jump-1").nextId());
+        long a2 = nodeOf(SnowflakeIdGenerator.forInstance("jump-1").nextId());
+        long b = nodeOf(SnowflakeIdGenerator.forInstance("jump-2").nextId());
+        assertEquals(a1, a2, "同一身份重启后节点号必须不变");
+        assertTrue(a1 >= 0 && a1 < 1024 && b >= 0 && b < 1024);
+        // 相邻身份（只差尾号）用 hashCode 低位极易碰撞；SHA-256 截断在本项目实际身份上必须分开
+        assertTrue(a1 != b, "jump-1 与 jump-2 不得共用节点号，否则同毫秒 ID 冲突");
+    }
+
     @Test
     void nodeRangeValidated() {
         assertThrows(IllegalArgumentException.class, () -> new SnowflakeIdGenerator(1024));

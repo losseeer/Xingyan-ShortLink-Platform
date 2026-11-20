@@ -15,6 +15,7 @@ import org.springframework.scheduling.annotation.Scheduled;
 import org.springframework.stereotype.Component;
 
 import java.nio.file.Path;
+import java.util.List;
 
 /**
  * ClickEvent 投递：异步 send，分区键 {@code short_code}，失败落 WAL，不阻塞跳转响应。
@@ -85,11 +86,17 @@ public class ClickEventProducer {
     @Scheduled(fixedDelayString = "${xsl.jump.wal-replay-ms:15000}", initialDelay = 5000)
     @EventListener(ApplicationReadyEvent.class)
     public void replayWal() {
+        // 先把上次崩溃遗留的 .replaying 恢复成正式文件，避免那一段事件被永久遗忘
+        wal.recover();
         for (Path f : wal.pendingFiles()) {
-            for (String line : wal.take(f)) {
+            List<String> lines = wal.take(f);
+            for (String line : lines) {
                 sendLine(line, replayKey(line), true);
             }
-            log.info("[wal] 重放文件完成 {}", f.getFileName());
+            // 所有行都已调度发送（成功/由回调各自处理，失败回调会重新 append 回 WAL）才确认删除。
+            // take 与 ack 之间崩溃时残留的 .replaying 由下次 recover() 恢复，至多重复投递、由 event_id 幂等消化。
+            wal.ack(f);
+            log.info("[wal] 重放文件完成 {}（{} 行）", f.getFileName(), lines.size());
         }
     }
 

@@ -20,8 +20,12 @@ public class LinkInfraConfig {
         return new UrlAdmissionChecker(hosts);
     }
 
+    /**
+     * 单实例默认用固定身份得到稳定 nodeId：随机节点号每次重启都变，会让 short_link.id 的 node 段含义漂移；
+     * 将来 admin 扩容时 compose 给各实例注入不同的 XSL_INSTANCE 即可保证节点号互不相同。
+     */
     @Bean
-    SnowflakeIdGenerator snowflakeIdGenerator() {
-        return new SnowflakeIdGenerator();
+    SnowflakeIdGenerator snowflakeIdGenerator(@Value("${XSL_INSTANCE:admin}") String instance) {
+        return SnowflakeIdGenerator.forInstance(instance);
     }
 }

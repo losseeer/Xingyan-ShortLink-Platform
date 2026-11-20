@@ -11,27 +11,48 @@ import java.util.List;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
-/** WAL 队列的落盘/枚举/摘取语义：失败事件先落盘、重放时整文件摘走、空行不计入。 */
+/** WAL 两阶段摘取语义：take 改名不删除、ack 才删、崩溃残留由 recover 恢复。 */
 class WalQueueTest {
 
     @TempDir
     Path dir;
 
     @Test
-    void appendThenPendingThenTakeRoundTrip() throws IOException {
+    void appendThenTakeThenAckRoundTrip() throws IOException {
         WalQueue wal = new WalQueue(dir.toString());
-        assertTrue(wal.pendingFiles().isEmpty(), "初始无待重放文件");
+        assertTrue(wal.pendingFiles().isEmpty());
 
         wal.append("{\"event_id\":\"e1\"}");
         wal.append("{\"event_id\":\"e2\"}");
         List<Path> pending = wal.pendingFiles();
         assertEquals(1, pending.size());
-        assertTrue(wal.backlogBytes() > 0, "落盘后积压字节数应可见");
+        assertTrue(wal.backlogBytes() > 0);
 
-        List<String> lines = wal.take(pending.get(0));
-        assertEquals(List.of("{\"event_id\":\"e1\"}", "{\"event_id\":\"e2\"}"), lines);
-        assertTrue(wal.pendingFiles().isEmpty(), "take 后文件被摘走");
+        Path f = pending.get(0);
+        assertEquals(List.of("{\"event_id\":\"e1\"}", "{\"event_id\":\"e2\"}"), wal.take(f));
+        // take 后文件进入 .replaying，不再是待重放文件，但还没删
+        assertTrue(wal.pendingFiles().isEmpty());
+        assertTrue(Files.exists(dir.resolve(f.getFileName() + ".replaying")), "take 只改名，崩溃后可恢复");
+
+        wal.ack(f);
+        assertTrue(!Files.exists(dir.resolve(f.getFileName() + ".replaying")), "ack 后才真正删除");
         assertEquals(0, wal.backlogBytes());
+    }
+
+    @Test
+    void recoverRestoresCrashedReplayingFile() throws IOException {
+        WalQueue wal = new WalQueue(dir.toString());
+        Path log = dir.resolve("click-event-2026-01-01.log");
+        Path replaying = dir.resolve("click-event-2026-01-01.log.replaying");
+        Files.writeString(log, "a\n");
+        wal.take(log); // 模拟重放中崩溃：文件停在 .replaying，还没 ack
+        assertTrue(Files.exists(replaying));
+
+        wal.recover();
+        assertTrue(Files.exists(log), "崩溃残留必须恢复成正式文件重新重放");
+        assertTrue(!Files.exists(replaying));
+        assertEquals(1, wal.pendingFiles().size());
+        assertEquals(List.of("a"), wal.take(log));
     }
 
     @Test

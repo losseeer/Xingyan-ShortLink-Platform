@@ -117,9 +117,8 @@ abstract class JumpChain implements JumpResolver {
         }
 
         if (rc.accessLimit() != null && !accessCounter.tryConsume(code, rc.accessLimit())) {
-            // 配额耗尽与频控拦下一样是"一次真实发生的点击"，必须进事件流，否则这类流量在数据上凭空消失。
-            // 但它不是被频控拦下（bit0），不污染 blocked_pv 口径：用独立的 bit4 标事实，click_id 同样留空
-            // （没有跳转目标就没有 URL 上的对账键）。评分仍照常做，只是 rateLimited=false。
+            // 配额耗尽也发事件，但置 bit4 而非 bit0：bit0 是"被频控拦下"，不能污染 blocked_pv 口径。
+            // click_id 留空（无跳转目标），评分不置 rateLimited。
             ClickEvent denied = buildEvent(code, rc, "", Long.toHexString(idGenerator.nextId()), ipHash, request,
                     profile, ua.fingerprint(), risk.evaluate(userAgent, header(request, "Referer"), ip, false));
             denied.setRiskFlags(denied.getRiskFlags() | RiskContract.QUOTA_EXHAUSTED_BIT);
@@ -168,8 +167,7 @@ abstract class JumpChain implements JumpResolver {
         try {
             clickEvents.publish(event);
         } catch (Exception e) {
-            // 事件发布失败不能被吞掉：302 照常返回但点击永久丢失，调用方与运维都无感知。
-            // 通常 Producer 内部已吞异常转 WAL 不会走到这里；真到这里说明连兜底都失败，必须留堆栈。
+            // 发布失败必须可见：302 照常返回，但走到这里说明连 WAL 兜底都失败，点击永久丢失。
             registry.counter("xsl_jump_clickevent_total", "result", "build_error").increment();
             log.error("[jump] ClickEvent 发布失败 code={} clickId={} eventId={}",
                     event.getShortCode(), event.getClickId(), event.getEventId(), e);

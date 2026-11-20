@@ -5,7 +5,7 @@ import org.junit.jupiter.api.Test;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
-/** 钉住字典库连接契约：admin 与 jump 都从这里取参数，任何漂移都会让两边连到不同库/不同超时。 */
+/** 钉住 admin 与 jump 共用的连接契约，防止漂移。 */
 class XslBaseContractTest {
 
     @Test

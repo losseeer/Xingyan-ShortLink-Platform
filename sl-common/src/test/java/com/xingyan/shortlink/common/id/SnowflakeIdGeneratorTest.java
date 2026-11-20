@@ -27,7 +27,7 @@ class SnowflakeIdGeneratorTest {
         long b = nodeOf(SnowflakeIdGenerator.forInstance("jump-2").nextId());
         assertEquals(a1, a2, "同一身份重启后节点号必须不变");
         assertTrue(a1 >= 0 && a1 < 1024 && b >= 0 && b < 1024);
-        // 相邻身份（只差尾号）用 hashCode 低位极易碰撞；SHA-256 截断在本项目实际身份上必须分开
+        // 相邻身份必须分开节点号
         assertTrue(a1 != b, "jump-1 与 jump-2 不得共用节点号，否则同毫秒 ID 冲突");
     }
 
@@ -59,9 +59,7 @@ class SnowflakeIdGeneratorTest {
 
     @Test
     void largeClockRollbackNeverSpinsAndKeepsMonotonic() {
-        // 注入固定时钟：发一批后把墙钟一次性往回拨 5 分钟。
-        // 旧实现在序列耗尽时会自旋等待墙上时钟追平那个"未来"时间戳，固定时钟下必然卡死；
-        // 新实现用逻辑时钟前进，有限步内发完且严格单调。
+        // 固定时钟下大幅回拨，逻辑时钟仍要在有限步内发完且严格单调，不能自旋卡死
         long[] now = {1_710_000_000_000L};
         var gen = new SnowflakeIdGenerator(3, () -> now[0]);
         Set<Long> ids = new HashSet<>();

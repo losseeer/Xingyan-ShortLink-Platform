@@ -34,10 +34,8 @@ public class SnowflakeIdGenerator {
     }
 
     /**
-     * 节点号由实例名算出，重启与重新调度都不变。
-     * 用 SHA-256 前两字节取低 10 位，不用 {@code String.hashCode()}：后者低位分布差，
-     * jump-1/jump-2、instance-a/instance-b 这类只差尾号的相邻身份容易撞到同一个 nodeId，
-     * 而节点号碰撞会让两个实例在同一毫秒生成完全相同的 ID（对账键重复）。
+     * 节点号由实例名稳定算出。用 SHA-256 低位而非 hashCode：相邻身份（jump-1/jump-2）的
+     * hashCode 低位易碰撞，同毫秒 ID 会重复。
      */
     public static SnowflakeIdGenerator forInstance(String identity) {
         if (identity == null || identity.isBlank()) {
@@ -49,7 +47,6 @@ public class SnowflakeIdGenerator {
             int nodeId = ((digest[0] & 0xFF) << 2 | (digest[1] & 0xFF) >> 6) & ((1 << NODE_BITS) - 1);
             return new SnowflakeIdGenerator(nodeId, System::currentTimeMillis);
         } catch (NoSuchAlgorithmException e) {
-            // SHA-256 是必需算法；拿不到就明确失败，不用 hashCode 悄悄退回低质量哈希
             throw new IllegalStateException("SHA-256 unavailable; cannot derive stable node id", e);
         }
     }

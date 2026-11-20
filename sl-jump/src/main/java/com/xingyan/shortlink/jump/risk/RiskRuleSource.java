@@ -31,8 +31,7 @@ public class RiskRuleSource extends RefreshedSnapshot<RiskRuleSource.Snapshot> {
 
     private static final Logger log = LoggerFactory.getLogger(RiskRuleSource.class);
     private static final String METRIC = "xsl_jump_risk_snapshot_total";
-    // ORDER BY 只为快照稳定（version 哈希不因行序抖动）。评分是所有命中规则"分数求和 + 位或"，
-    // 与顺序无关——这里的 priority 不像路由规则那样控制命中优先级，改它不会改变判定结果。
+    // ORDER BY 只为快照哈希稳定；评分是求和+位或，与顺序无关，priority 在此不控制命中优先级。
     private static final String SELECT =
             "SELECT rule_type, match_value, score, priority FROM risk_rule WHERE enabled = 1"
                     + " ORDER BY priority ASC, rule_type ASC";

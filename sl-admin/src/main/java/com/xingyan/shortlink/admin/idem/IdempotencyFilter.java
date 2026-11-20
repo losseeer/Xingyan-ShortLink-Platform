@@ -31,18 +31,11 @@ import java.util.concurrent.Executors;
 import java.util.concurrent.ScheduledExecutorService;
 import java.util.concurrent.ScheduledFuture;
 import java.util.concurrent.TimeUnit;
-import java.util.concurrent.ThreadFactory;
 
 /**
- * Idempotency-Key 中间件：POST /api/** 带该头时，同一把 key 只执行一次，之后重放首次的响应。
- *
- * 先占键再执行：两个并发重试若都"查缓存→没命中→各自执行"，就会各建一条链接——那正是这个中间件要防的
- * 形态（客户端超时重试天然重叠）。抢不到键又拿到执行中标记时返回 409，让调用方稍后再问；
- * 执行中标记基础 TTL 2 分钟，但执行期间由看门狗按 TTL/3 续期：既让超过 2 分钟的慢请求不会因占位过期
- * 被第二个同 key 请求抢跑、重复执行 chain，又保证进程被 kill -9 后看门狗停摆、标记仍会在 2 分钟内过期重新可用。
- * 写结果走 Lua 比较：只有值仍是本次 token 才覆盖，杜绝过期后旧请求覆盖新请求的状态。
- * 缓存里带请求指纹（方法 + 路径 + 请求体）：同一把 key 换了内容不该静默拿到第一次的结果。
- * 非 2xx 不缓存并释放键，所以失败的那次可以原地重试。
+ * Idempotency-Key 中间件：POST /api/** 带该头时同一把 key 只执行一次，之后重放首次响应。
+ * 先占键再执行；占位 TTL 2 分钟由看门狗续期，进程退出后自动过期。写结果与释放键都比较 token，
+ * 避免过期后旧请求覆盖新请求。缓存带请求指纹，非 2xx 不缓存以便原地重试。
  */
 @Component
 @Order(10)
@@ -54,7 +47,7 @@ public class IdempotencyFilter extends OncePerRequestFilter {
     static final Duration IN_PROGRESS_TTL = Duration.ofMinutes(2);
     /** 标记前缀，后面接本次请求的随机标识。 */
     static final String IN_PROGRESS = "in-progress:";
-    /** 看门狗续期间隔：TTL 的三分之一，保证任意时刻距上次续期不超过 2/3 TTL，不会提前过期。 */
+    /** 看门狗续期间隔：TTL 的三分之一。 */
     static final Duration RENEW_INTERVAL = IN_PROGRESS_TTL.dividedBy(3);
 
     private static final RedisScript<Long> RELEASE_PENDING =
@@ -64,7 +57,7 @@ public class IdempotencyFilter extends OncePerRequestFilter {
     private static final RedisScript<Long> RENEW =
             new DefaultRedisScript<>(RedisLockContract.RENEW_LUA, Long.class);
 
-    /** 守护线程：看门狗只做 Redis 续期，不该阻止 JVM 退出，也不需要为每请求新建线程。 */
+    /** 守护线程，不为每请求新建。 */
     private static final ScheduledExecutorService RENEW_POOL = Executors.newSingleThreadScheduledExecutor(r -> {
         Thread t = new Thread(r, "idem-renew");
         t.setDaemon(true);
@@ -139,8 +132,7 @@ public class IdempotencyFilter extends OncePerRequestFilter {
         try {
             redis.execute(RENEW, List.of(redisKey), token, String.valueOf(IN_PROGRESS_TTL.toSeconds()));
         } catch (RuntimeException ignored) {
-            // 续期失败不打断正在执行的请求：Redis 短暂不可用时占位最坏退到基础 TTL 后释放，
-            // 由幂等语义（失败可重试）兜底，而不是让一次成功的请求 500。
+            // 续期失败不打断请求：占位最坏退到基础 TTL 后过期，幂等语义兜底。
         }
     }
 

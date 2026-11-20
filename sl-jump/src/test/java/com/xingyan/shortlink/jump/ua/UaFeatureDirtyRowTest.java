@@ -19,11 +19,7 @@ import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.when;
 
-/**
- * 脏行隔离：库里出现 feature_key='unknown' 时只跳过那一行并计数，不能让整份特征表刷新被丢弃、永久停在旧版本。
- * 根因是 compile 曾经用 fromKey().isPresent() 认下了 unknown（它是枚举里的兜底值），
- * 随后 UaClassifier 构造显式拒绝它抛异常，被 load() catch 吞掉后整表回退。
- */
+/** unknown 脏行只跳过该行，不能让整份特征表刷新被丢弃、停在旧版本。 */
 class UaFeatureDirtyRowTest {
 
     @SuppressWarnings("unchecked")

@@ -56,7 +56,7 @@ class AttributionBatchCodecTest {
 
     @Test
     void queryWindowDriftDoesNotChangeIdWhenBucketContentIsSame() {
-        // 回归：查询窗口来自 now，每轮右移；桶内容没变时必须算出同一个 id，否则幂等永不生效、台账持续膨胀。
+        // 同内容跨查询窗口右移必须同 id，否则幂等失效
         List<AttributionStat> base = List.of(stat("cp-1", "ch-wechat", M1, 9, 7, 8, 1));
         String round1 = AttributionBatchCodec.batchId(1001, FROM, TO, base);
         String round2 = AttributionBatchCodec.batchId(1001, FROM.plusMinutes(1), TO.plusMinutes(1), base);

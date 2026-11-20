@@ -193,10 +193,8 @@ public class LinkService {
                         snapshot.config().rateLimitPerMinute(), snapshot.routeJson()));
         RouteConfig now = applied.config();
 
-        // access_limit 变更后必须让 Redis 配额键失效：键里存的是"剩余次数"，它按旧上限播种。
-        // 不删的话，调小上限时 remain 会与新上限错配，对账按 used=max(newLimit-remain,0) 少算已用，
-        // TTL 到期后按新上限满额播种，已消耗的配额被"复活"、链接可超额访问。
-        // 删键后下次点击走既有冷重建：按 link_route.access_used（与上限无关的真实已用）+ 新上限算 remain。
+        // 配额键存的是按旧上限播种的"剩余次数"：变更后必须删键，让下次点击按快照已用+新上限冷重建，
+        // 否则调小上限会让已消耗配额被"复活"、链接超额访问。
         if (req.accessLimit() != null) {
             redis.delete(com.xingyan.shortlink.common.route.RouteCacheContract.accessCounterKey(code));
         }

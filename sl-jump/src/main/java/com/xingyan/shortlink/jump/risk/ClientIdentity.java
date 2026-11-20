@@ -48,8 +48,7 @@ public final class ClientIdentity {
                     .digest((salt + "|" + ip).getBytes(StandardCharsets.UTF_8));
             return Base64.getEncoder().withoutPadding().encodeToString(digest).substring(0, 16);
         } catch (NoSuchAlgorithmException e) {
-            // SHA-256 是平台必备算法：拿不到就不能静默返回空串——那会让所有 IP 共用 (code,"") 频控键、
-            // 点击明细的脱敏列失效，而系统毫无感知。这里 fail-fast 把配置错误暴露出来。
+            // 不能静默返回空串：那会让所有 IP 共用频控键且脱敏列失效，fail-fast 暴露配置错误。
             throw new IllegalStateException("SHA-256 unavailable; ip_hash cannot be computed safely", e);
         }
     }

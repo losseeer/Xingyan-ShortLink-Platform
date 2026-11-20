@@ -55,12 +55,8 @@ public final class AttributionBatchCodec {
 
     /**
      * 内容寻址的批次号：{@code xsl-{tenant}-{首桶}-{末桶}-{sha1 前 10 位}}。
-     * 首末桶取 items 自身的 minute 最小/最大值，而不是调用方每轮右移的查询窗口：
-     * 查询窗口每次都变，即使桶内容一模一样也会算出新 id，导致"同内容重投被幂等吸收"永远不生效、
-     * 台账每轮新增一行。按 items 边界后，内容没变 ⇒ id 不变；迟到让某桶变全 ⇒ hash 变（或出现新末桶）⇒ 新 id 走覆盖。
-     *
-     * <p>首末桶仍以 {@code yyyyMMddHHmm} 呈现以维持既有格式与列宽；items 为空时用调用方窗口兜底，
-     * 保证空批也有稳定 id（不会每轮变化）。
+     * 首末桶取 items 的 minute 边界而非查询窗口——后者每轮右移会让同内容重投算出新 id、幂等失效。
+     * 空批用调用方窗口兜底。
      */
     public static String batchId(long tenantId, LocalDateTime from, LocalDateTime to, List<AttributionStat> items) {
         String hash = checksum(items);

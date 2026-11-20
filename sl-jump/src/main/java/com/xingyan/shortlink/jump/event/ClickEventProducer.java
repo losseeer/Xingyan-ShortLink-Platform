@@ -93,8 +93,7 @@ public class ClickEventProducer {
             for (String line : lines) {
                 sendLine(line, replayKey(line), true);
             }
-            // 所有行都已调度发送（成功/由回调各自处理，失败回调会重新 append 回 WAL）才确认删除。
-            // take 与 ack 之间崩溃时残留的 .replaying 由下次 recover() 恢复，至多重复投递、由 event_id 幂等消化。
+            // 全部调度后才 ack；崩溃残留由 recover 恢复，重复投递由 event_id 幂等消化。
             wal.ack(f);
             log.info("[wal] 重放文件完成 {}（{} 行）", f.getFileName(), lines.size());
         }

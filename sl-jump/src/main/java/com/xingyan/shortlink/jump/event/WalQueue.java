@@ -16,13 +16,9 @@ import java.util.List;
 import java.util.stream.Collectors;
 
 /**
- * ClickEvent 的本地磁盘队列（项目内称 WAL）：Kafka 发送失败或序列化失败的原始 JSON 按天落 JSONL。
- * 只在失败后写入，不是 write-ahead log——正常发送不落盘。重放中再失败由回调重新 append。
- *
- * <p>两阶段摘取：{@link #take(Path)} 把文件改名为 {@code .replaying}（不删除），
- * 调用方重放调度完成后 {@link #ack(Path)} 才删除。进程在两者之间崩溃时，{@link #recover()}
- * 在下次启动把残留的 {@code .replaying} 恢复成 {@code .log} 重新参与重放——避免旧实现"读后即删"
- * 在重放途中崩溃导致整段未确认事件永久丢失。重复投递由 ClickHouse 的 event_id 幂等消化。
+ * ClickEvent 的本地磁盘队列：发送失败的 JSON 按天落 JSONL，只在失败后写。
+ * 两阶段摘取：take 改名 .replaying、重放后 ack 才删；崩溃残留由 recover 在启动时恢复重新重放。
+ * 重复投递由 ClickHouse 的 event_id 幂等消化。
  */
 @Component
 public class WalQueue {

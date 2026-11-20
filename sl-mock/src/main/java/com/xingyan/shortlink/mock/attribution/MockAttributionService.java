@@ -44,8 +44,7 @@ public class MockAttributionService {
 
     @Transactional
     public Outcome ingest(AttributionBatch batch) {
-        // 入口判空：持有合法密钥的调用方也可能发缺字段的 JSON，Jackson 绑定成 null。
-        // 不在入口挡住，下面 from/to、minute 的 isBefore 会抛 NPE→500，既不走 reject 也不入台账。
+        // 缺字段的合法签名请求要在入口挡成 400，不能让下面的 isBefore 抛 NPE 变 500。
         if (batch == null || batch.from() == null || batch.to() == null || batch.checksum() == null
                 || batch.batchId() == null) {
             throw reject(HttpStatus.BAD_REQUEST, ErrorCode.VALIDATION_FAILED,

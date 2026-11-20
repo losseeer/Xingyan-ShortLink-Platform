@@ -64,7 +64,7 @@ public final class UaClassifier {
         return new Profile(containerOf(ua), deviceOf(ua));
     }
 
-    /** 一次 UA 的两条判定结果。 */
+    /** 一次 UA 的两条独立判定：互不覆盖，微信里的 iPhone 同时是 wechat + ios。 */
     public record Profile(UaContainer container, UaDevice device) {
     }
 

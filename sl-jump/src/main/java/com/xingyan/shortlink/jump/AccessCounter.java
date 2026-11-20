@@ -1,5 +1,6 @@
 package com.xingyan.shortlink.jump;
 
+import com.xingyan.shortlink.common.route.RouteCacheContract;
 import io.micrometer.core.instrument.MeterRegistry;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -72,7 +73,7 @@ public class AccessCounter {
 
     private Long execute(String code, long seed) {
         try {
-            return redis.execute(CONSUME, List.of("sl:cnt:" + code),
+            return redis.execute(CONSUME, List.of(RouteCacheContract.accessCounterKey(code)),
                     String.valueOf(seed), String.valueOf(KEY_TTL_SECONDS));
         } catch (Exception e) {
             registry.counter("xsl_jump_access_counter_total", "result", "degraded_allow").increment();

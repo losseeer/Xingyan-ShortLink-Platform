@@ -48,7 +48,8 @@ public class RouteCachePublisher {
      */
     public boolean publish(String code, String routeJson, long version) {
         Duration ttl = TTL_BASE.plusMinutes(random.nextInt(TTL_JITTER_MINUTES));
-        Long written = redis.execute(SET_IF_NEWER, List.of("sl:r:" + code), routeJson, String.valueOf(version),
+        Long written = redis.execute(SET_IF_NEWER, List.of(RouteCacheContract.routeKey(code)), routeJson,
+                String.valueOf(version),
                 String.valueOf(ttl.toSeconds()));
         if (written == null || written == 0L) {
             registry.counter("xsl_route_cache_write_total", "result", "kept").increment();

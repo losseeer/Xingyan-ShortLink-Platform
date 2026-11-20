@@ -28,6 +28,21 @@ public final class RouteCacheContract {
             return 1
             """;
 
+    /** 路由缓存 L2 键。写方（sl-admin 发布）与读方（sl-jump 三级读）必须算出同一个键。 */
+    public static String routeKey(String code) {
+        return "sl:r:" + code;
+    }
+
+    /** 空值标记键：回源确认"查无此码"时写入，防缓存穿透。 */
+    public static String nullMarkKey(String code) {
+        return "sl:r:nx:" + code;
+    }
+
+    /** access_limit 剩余配额键：数据面扣减与管理面对账读到的是同一把键。 */
+    public static String accessCounterKey(String code) {
+        return "sl:cnt:" + code;
+    }
+
     private RouteCacheContract() {
     }
 }

@@ -38,7 +38,7 @@ public final class MockSignature {
         if (!HmacSigner.timestampInWindow(ts, nowMillis)) {
             return Result.fail("时间戳越出 5 分钟窗口");
         }
-        // 当前实现中 api key 同时充当 HMAC 密钥，因此先比 key 再验签
+        // 本契约里 api key 同时充当 HMAC 密钥，因此先比 key 再验签（与发送端 AttributionPushService 一致）
         if (!expectedKey.equals(apiKey.trim())) {
             return Result.fail("api key 不匹配");
         }

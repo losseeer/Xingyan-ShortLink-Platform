@@ -467,7 +467,7 @@ UA 解析库维护已知容器特征表（月度更新），未识别 UA 一律�
 - **四类 target 落到响应形态**：`h5` → 302 到 `target_url`（缺省则 `origin_url`）；`app_scheme` → 200 中间页，JS `location.href = scheme_url`，2.5s 内没有 `visibilitychange/pagehide` 就跳 `fallback_url`；`wx_urllink` → 200 中间页，服务端先向 `UrlLinkProvider` 取链接后自动跳，取不到就展示 `target_url` 引导；`intermediate` → 200 引导页，**不自动跳**，把落地地址做成按钮（用于"先说明再走"的场景，比如需要提示票种规则的场次）。
 - **归因参数拼到每一个 H5 地址上，但不拼进 scheme**：`h5`/`intermediate` 的目标、中间页里的 `fallback_url` 与引导地址都走 5.2 的白名单拼接（同一次点击共用一个 `xy_click_id`，事件里的那个就是它）；`app_scheme` 的 `scheme://…` 原样下发——App deeplink 的归因是另一条链路（要 SDK 配合），本期 mock 不做，硬拼上去会让「归因已贯通」这一说法不成立。
 - **中间页 `Cache-Control: no-store`，且串进 HTML/JS 的每个值都要转义两次**：URL 里带的 `utm_*` 是用户可控输入，拼进 `<script>` 的字符串常量时必须按 JS 字符串转义、拼进 `href` 时按 URL/HTML 转义（9.x 的同一条要求在这里最容易被"值是我们自己校验过的"带过去——校验过形状不等于内容安全）。
-- **`xsl.jump.mode` 的开关落在目标决策这一层**，用 `@ConditionalOnProperty` 在 `TargetResolver` 的两个实现之间选（`direct302` / `dynamic`，默认 `dynamic`）；**不是**两个 `JumpResolver`：链路里"频控在配额之前、被拦仍发事件、冷重建播种"这些顺序是 M2-00/M2-11/M2-12 一轮轮修出来的，复制成两份实现等于埋下一份会漂移的副本。可证伪的性质保持不变——`XSL_JUMP_MODE=direct302` 时任何请求都不会返回 200 HTML（M2-35 的开关验证段就断言这一条）。
+- **`xsl.jump.mode` 的开关落在目标决策这一层**，用 `@ConditionalOnProperty` 在 `JumpChain.chooseTarget()` 的两个实现 `Direct302Resolver` / `DynamicRouteResolver` 之间选（`direct302` / `dynamic`，默认 `dynamic`）；**不是**两个 `JumpResolver`：链路里"频控在配额之前、被拦仍发事件、冷重建播种"这些顺序是 M2-00/M2-11/M2-12 一轮轮修出来的，复制成两份实现等于埋下一份会漂移的副本。可证伪的性质保持不变——`XSL_JUMP_MODE=direct302` 时任何请求都不会返回 200 HTML（M2-35 的开关验证段就断言这一条）。
 - **规则为空的链接在 `dynamic` 下与 `direct302` 逐字节同形**：`rules` 空 → `origin_url` → 302，Location 的构造路径完全不变。这是"新默认值不影响老链路"的验证方式，也是 `accept-m1-07` 不改一行仍应 15/15 的依据。
 - **`UrlLinkProvider` 本期只有 mock 实现**：返回可断言的稳定串（`https://wxaurl.cn/xsl-mock/{path 的 sha1 前 8 位}`），真实实现（凭据 + 30 天有效期 + 频控重试）不在这期，接口位与降级路径先留好。
 

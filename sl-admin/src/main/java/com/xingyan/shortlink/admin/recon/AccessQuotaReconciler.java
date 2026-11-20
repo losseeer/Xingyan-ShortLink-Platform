@@ -1,5 +1,6 @@
 package com.xingyan.shortlink.admin.recon;
 
+import com.xingyan.shortlink.common.route.RouteCacheContract;
 import io.micrometer.core.instrument.MeterRegistry;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -69,7 +70,7 @@ public class AccessQuotaReconciler {
             List<Object[]> part = targets.subList(from, Math.min(from + chunk, targets.size()));
             List<String> keys = new ArrayList<>(part.size());
             for (Object[] row : part) {
-                keys.add("sl:cnt:" + row[0]);
+                keys.add(RouteCacheContract.accessCounterKey(String.valueOf(row[0])));
             }
             List<String> remains = redis.opsForValue().multiGet(keys);
             if (remains == null) {

@@ -103,9 +103,9 @@ public class RouteRepository {
         String json = null;
         boolean nullMarked = false;
         try {
-            json = redis.opsForValue().get("sl:r:" + code);
+            json = redis.opsForValue().get(RouteCacheContract.routeKey(code));
             if (json == null) {
-                nullMarked = Boolean.TRUE.equals(redis.hasKey("sl:r:nx:" + code));
+                nullMarked = Boolean.TRUE.equals(redis.hasKey(RouteCacheContract.nullMarkKey(code)));
             }
         } catch (Exception e) {
             log.warn("[jump] Redis 不可读，本次直连 DB 回源 code={}: {}", code, e.toString(), e);
@@ -131,7 +131,7 @@ public class RouteRepository {
         if (rows.isEmpty()) {
             missNull.increment();
             try {
-                redis.opsForValue().setIfAbsent("sl:r:nx:" + code, "1", NULL_MARK_TTL);
+                redis.opsForValue().setIfAbsent(RouteCacheContract.nullMarkKey(code), "1", NULL_MARK_TTL);
             } catch (Exception e) {
                 log.warn("[jump] 空值标记写失败（本次仍按 404 处理） code={}", code);
             }
@@ -146,7 +146,7 @@ public class RouteRepository {
     private void writeBackIfNewer(String code, String routeJson) {
         try {
             long version = mapper.readTree(routeJson).path("version").asLong(1);
-            redis.execute(WRITE_BACK_IF_NEWER, List.of("sl:r:" + code),
+            redis.execute(WRITE_BACK_IF_NEWER, List.of(RouteCacheContract.routeKey(code)),
                     routeJson, String.valueOf(version),
                     String.valueOf(REDIS_TTL_BASE.toSeconds()));
         } catch (Exception e) {

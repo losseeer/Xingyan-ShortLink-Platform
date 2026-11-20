@@ -49,6 +49,13 @@ public final class HmacSigner {
     }
 
     public static boolean timestampInWindow(long timestampMillis, long nowMillis) {
-        return Math.abs(nowMillis - timestampMillis) <= TIMESTAMP_WINDOW_MILLIS;
+        // 不用 Math.abs(now - ts)：ts 是请求头可控的任意 long，相减可能溢出，
+        // Math.abs(Long.MIN_VALUE) 仍是负数，会让越窗请求通过新鲜度校验（HmacAuthFilter / MockSignature 同受此害）。
+        // subtractExact 检测到溢出直接拒绝；未溢出时 abs 安全（仅差值为 Long.MIN 时仍为负，判越窗，正确）。
+        try {
+            return Math.abs(Math.subtractExact(timestampMillis, nowMillis)) <= TIMESTAMP_WINDOW_MILLIS;
+        } catch (ArithmeticException overflow) {
+            return false;
+        }
     }
 }

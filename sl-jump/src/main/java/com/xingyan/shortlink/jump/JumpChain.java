@@ -4,6 +4,7 @@ import com.fasterxml.jackson.databind.ObjectMapper;
 import com.xingyan.shortlink.common.attribution.AttributionParamMerger;
 import com.xingyan.shortlink.common.event.ClickEvent;
 import com.xingyan.shortlink.common.id.SnowflakeIdGenerator;
+import com.xingyan.shortlink.common.risk.RiskContract;
 import com.xingyan.shortlink.common.route.RouteConfig;
 import com.xingyan.shortlink.common.route.UaClassifier;
 import com.xingyan.shortlink.jump.ua.UaFeatureSource;
@@ -110,6 +111,13 @@ abstract class JumpChain implements JumpResolver {
         }
 
         if (rc.accessLimit() != null && !accessCounter.tryConsume(code, rc.accessLimit())) {
+            // 配额耗尽与频控拦下一样是"一次真实发生的点击"，必须进事件流，否则这类流量在数据上凭空消失。
+            // 但它不是被频控拦下（bit0），不污染 blocked_pv 口径：用独立的 bit4 标事实，click_id 同样留空
+            // （没有跳转目标就没有 URL 上的对账键）。评分仍照常做，只是 rateLimited=false。
+            ClickEvent denied = buildEvent(code, rc, "", String.valueOf(idGenerator.nextId()), ipHash, request,
+                    profile, ua.fingerprint(), risk.evaluate(userAgent, header(request, "Referer"), ip, false));
+            denied.setRiskFlags(denied.getRiskFlags() | RiskContract.QUOTA_EXHAUSTED_BIT);
+            publish(denied);
             return count(JumpDecision.of(HttpStatus.GONE, "短链访问次数已达上限"));
         }
 

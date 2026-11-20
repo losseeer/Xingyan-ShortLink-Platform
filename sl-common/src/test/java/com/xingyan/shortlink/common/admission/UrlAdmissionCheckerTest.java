@@ -43,6 +43,17 @@ class UrlAdmissionCheckerTest {
     }
 
     @Test
+    void rejectsReservedClickIdInOriginUrl() {
+        // xy_click_id 是平台生成、写事件的对账键，origin_url 预置会让 URL 与事件键分裂、污染对账。
+        assertNotNull(checker.check("https://mock.ticketsales.test/p?xy_click_id=forged"));
+        assertNotNull(checker.check("https://mock.ticketsales.test/p?a=1&xy_click_id=forged#top"));
+        // 百分号编码的键也要拦住，否则可绕过
+        assertNotNull(checker.check("https://mock.ticketsales.test/p?xy%5Fclick%5Fid=forged"));
+        // 普通参数不受影响
+        assertNull(checker.check("https://mock.ticketsales.test/p?channel_id=7&xy_click_token=x"));
+    }
+
+    @Test
     void toleratesTrailingDotHost() {
         assertNull(checker.check("https://mock.ticketsales.test./p"));
     }

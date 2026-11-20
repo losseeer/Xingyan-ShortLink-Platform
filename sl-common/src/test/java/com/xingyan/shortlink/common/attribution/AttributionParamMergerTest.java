@@ -100,6 +100,25 @@ class AttributionParamMergerTest {
     }
 
     @Test
+    void reusesPreexistingClickIdSoUrlAndEventStaySameKey() throws URISyntaxException {
+        // 准入层本应拒绝 origin_url 预置该键；这是兜底：即便出现，URL 与事件也必须同源，
+        // 否则订单按 URL 上的 click_id 永远 join 不到 ClickEvent。
+        var r = AttributionParamMerger.merge("https://h/p?xy_click_id=external-123&channel_id=7",
+                attrs("channel_id", "9"), IDS);
+        assertEquals("external-123", r.clickId(), "事件 clickId 必须复用 URL 上已有的值");
+        assertEquals("external-123", params(new URI(r.url())).get("xy_click_id"));
+        assertEquals(1, r.url().split("xy_click_id", -1).length - 1, "不得重复注入第二个 click_id");
+        assertEquals("7", params(new URI(r.url())).get("channel_id"), "已有白名单参数仍不被覆盖");
+    }
+
+    @Test
+    void reusesPercentEncodedPreexistingClickId() throws URISyntaxException {
+        var r = AttributionParamMerger.merge("https://h/p?xy%5Fclick%5Fid=enc-9", attrs(), IDS);
+        assertEquals("enc-9", r.clickId());
+        assertEquals("enc-9", params(new URI(r.url())).get("xy_click_id"));
+    }
+
+    @Test
     void rejectsBlankTarget() {
         assertThrows(IllegalArgumentException.class,
                 () -> AttributionParamMerger.merge("  ", attrs("channel_id", "1"), IDS));

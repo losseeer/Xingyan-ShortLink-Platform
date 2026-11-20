@@ -40,5 +40,20 @@ class HmacSignerTest {
         assertTrue(HmacSigner.timestampInWindow(now - HmacSigner.TIMESTAMP_WINDOW_MILLIS, now));
         assertTrue(HmacSigner.timestampInWindow(now + HmacSigner.TIMESTAMP_WINDOW_MILLIS, now));
         assertFalse(HmacSigner.timestampInWindow(now - HmacSigner.TIMESTAMP_WINDOW_MILLIS - 1, now));
+        assertFalse(HmacSigner.timestampInWindow(now + HmacSigner.TIMESTAMP_WINDOW_MILLIS + 1, now));
+    }
+
+    @Test
+    void extremeTimestampsCannotBypassWindowByOverflow() {
+        // 回归：X-Timestamp 是请求头可控的任意 long。Long.MIN_VALUE 时旧的 Math.abs(now-ts) 会溢出成负数，
+        // 让"<= 窗口"判真、绕过 5 分钟新鲜度窗口。新实现对任意极值都判越窗。
+        long now = 1_700_000_000_000L;
+        assertFalse(HmacSigner.timestampInWindow(Long.MIN_VALUE, now));
+        assertFalse(HmacSigner.timestampInWindow(Long.MAX_VALUE, now));
+        // 靠近极值的"合法近邻"必须仍然判在窗口内（差 1ms，不溢出）
+        assertTrue(HmacSigner.timestampInWindow(Long.MIN_VALUE, Long.MIN_VALUE + 1));
+        assertFalse(HmacSigner.timestampInWindow(Long.MAX_VALUE, Long.MIN_VALUE));
+        // 相差刚好等于窗口的极值边界：溢出必拒，不溢出则按窗口判定
+        assertTrue(HmacSigner.timestampInWindow(Long.MAX_VALUE, Long.MAX_VALUE));
     }
 }

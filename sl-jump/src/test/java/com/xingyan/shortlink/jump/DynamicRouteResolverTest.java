@@ -174,6 +174,23 @@ class DynamicRouteResolverTest {
         assertTrue(d.location().startsWith("https://mock.ticketsales.test/early?"), d.location());
     }
 
+    /**
+     * default 恒真，但必须最后匹配：管理面只校验其唯一性、不保证 priority 最大。
+     * 若配了更小 priority（此处 0 < 5）还按纯 priority 升序取首条，就会抢在 UA 规则前，
+     * 让整套条件路由静默失效且无告警。数据面强制无条件规则末位，兜住这种配置错误。
+     */
+    @Test
+    void defaultRuleNeverShadowsConditionalEvenWithSmallerPriority() {
+        route("dfl0001", rc(
+                rule(0, RouteRule.DEFAULT, "any", null, RouteRule.T_H5,
+                        "https://mock.ticketsales.test/anybody", null, null),
+                rule(5, RouteRule.UA_CONTAINER, "eq", "wechat", RouteRule.T_H5,
+                        "https://mock.ticketsales.test/wx-only", null, null)));
+        var d = resolver.resolve("dfl0001", ua("MicroMessenger iPhone"));
+        assertTrue(d.location().startsWith("https://mock.ticketsales.test/wx-only?"),
+                "条件规则必须先于 default 命中，即便 default 的 priority 更小: " + d.location());
+    }
+
     @Test
     void unmatchedUaFallsBackToDefaultRuleThenOrigin() {
         route("def0001", rc(

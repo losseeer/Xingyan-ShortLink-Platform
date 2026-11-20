@@ -18,6 +18,14 @@ public final class RiskContract {
     /** 规则分累加上限：列是 UInt8 放得下，但封顶可避免误配让 risk_score 回绕。 */
     public static final int SCORE_CAP = 100;
 
+    /**
+     * {@code click_event.risk_flags} 的 bit4：access_limit 配额耗尽被拒。
+     * 这不是规则表里的规则类型，故不放 RiskRuleType；它与 bit0（被频控拦下）是不同事实，
+     * 绝不复用 bit0——那会把配额耗尽算进 blocked_pv 的"被频控拦下"口径。
+     * 事实位只能往后加；本位是新增，历史行恒为 0，不影响既有分类。
+     */
+    public static final int QUOTA_EXHAUSTED_BIT = 1 << 4;
+
     private RiskContract() {
     }
 }

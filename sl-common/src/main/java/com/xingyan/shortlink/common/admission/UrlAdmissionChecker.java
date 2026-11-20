@@ -41,6 +41,12 @@ public final class UrlAdmissionChecker {
         if (uri.getUserInfo() != null) {
             return "userinfo in URL is forbidden";
         }
+        // xy_click_id 是平台在跳转时生成、写入 ClickEvent 的对账键，属保留参数。
+        // 若允许 origin_url 预置，跳转时 merger 会复用该值（见 AttributionParamMerger），
+        // 外部即可注入固定 ID 污染对账；故在准入层一律拒绝。
+        if (hasReservedClickId(uri.getRawQuery())) {
+            return "xy_click_id is reserved and must not appear in origin_url";
+        }
         if (uri.getPort() != -1) {
             return "explicit port is forbidden";
         }
@@ -58,6 +64,24 @@ public final class UrlAdmissionChecker {
             return null;
         }
         return "host not in admission whitelist: " + host;
+    }
+
+    private static boolean hasReservedClickId(String rawQuery) {
+        if (rawQuery == null || rawQuery.isEmpty()) return false;
+        for (String pair : rawQuery.split("&")) {
+            int eq = pair.indexOf('=');
+            String key = eq < 0 ? pair : pair.substring(0, eq);
+            if ("xy_click_id".equals(decode(key))) return true;
+        }
+        return false;
+    }
+
+    private static String decode(String s) {
+        try {
+            return java.net.URLDecoder.decode(s, java.nio.charset.StandardCharsets.UTF_8);
+        } catch (IllegalArgumentException e) {
+            return s;
+        }
     }
 
     private boolean matchesWhitelist(String host) {

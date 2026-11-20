@@ -30,6 +30,9 @@ spring:
 xsl:
   stats:
     click-topic: ${XSL_CLICK_TOPIC:shortlink-click}
+    # 死信 topic：写 ClickHouse 失败/事件解析失败时原样转存，由 ensure-topic.sh 显式创建
+    # （broker 关了 auto.create.topics.enable）。改名须与 compose kafka-init 的 DLQ_TOPIC 同步。
+    click-dlq-topic: ${XSL_CLICK_DLQ_TOPIC:shortlink-click-dlq}
     # 看板只读接口：不给 from/to 就取最近 default-window-hours 小时，窗口最长 max-window-days 天。
     # 上限按明细表 FINAL 查询的耗时量级定：长窗口要扫上千万行、单条查询到秒级，不是看板的体感；
     # 长窗口对账本来就走 scripts/recon-attribution.sh。要放宽先得给 click_stat_minute 补 blocked_pv 并重建 MV。

@@ -12,8 +12,10 @@ import org.springframework.mock.web.MockHttpServletResponse;
 
 import java.io.IOException;
 import java.time.Duration;
+import java.util.List;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.mock;
@@ -60,7 +62,12 @@ class IdempotencyFilterTest {
 
         filter.doFilter(request, response, chain);
 
-        verify(valueOps).set(eq("sl:idem:1001:k-1"), any(String.class), eq(Duration.ofHours(24)));
+        // 写结果改走 Lua 比较：只有值仍是本次 token 才覆盖，杜绝超时后旧请求覆盖新请求状态。
+        var script = org.mockito.ArgumentCaptor.forClass(org.springframework.data.redis.core.script.RedisScript.class);
+        var keys = org.mockito.ArgumentCaptor.forClass(List.class);
+        verify(redis).execute(script.capture(), keys.capture(), any(), any(String.class), eq("86400"));
+        assertEquals(List.of("sl:idem:1001:k-1"), keys.getValue());
+        assertTrue(script.getValue().getScriptAsString().contains("redis.call('get', KEYS[1]) == ARGV[1]"));
         assertEquals("{\"requestId\":\"fixed-uuid\"}", response.getContentAsString());
     }
 

@@ -3,19 +3,26 @@ package com.xingyan.shortlink.admin.outbox;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.xingyan.shortlink.admin.route.RouteCachePublisher;
+import com.xingyan.shortlink.common.redis.RedisLockContract;
 import io.micrometer.core.instrument.MeterRegistry;
 import io.micrometer.core.instrument.Tags;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
+import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.beans.factory.annotation.Value;
+import org.springframework.data.redis.core.StringRedisTemplate;
+import org.springframework.data.redis.core.script.DefaultRedisScript;
+import org.springframework.data.redis.core.script.RedisScript;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.jdbc.core.RowMapper;
 import org.springframework.scheduling.annotation.Scheduled;
 import org.springframework.stereotype.Component;
 
 import java.sql.Timestamp;
+import java.time.Duration;
 import java.time.Instant;
 import java.util.List;
+import java.util.UUID;
 import java.util.concurrent.atomic.AtomicLong;
 
 /**
@@ -52,10 +59,18 @@ public class OutboxSyncService {
     private static final RowMapper<Event> EVENT_ROW =
             (rs, i) -> new Event(rs.getLong(1), rs.getLong(2), rs.getString(3), rs.getString(4), rs.getInt(5), rs.getInt(6));
 
+    /** 定时任务与手动重放共用一把锁：两者可能捞到同一批 status=0 事件并发投递。 */
+    private static final String SYNC_LOCK_KEY = "sl:outbox:sync";
+    /** 一轮最坏耗时的上界：batch 上限 5000、每条要写路由+发缓存广播，60s 足够；正常几秒完成即释放。 */
+    private static final Duration SYNC_LOCK_TTL = Duration.ofSeconds(60);
+    private static final RedisScript<Long> RELEASE_LOCK =
+            new DefaultRedisScript<>(RedisLockContract.RELEASE_LUA, Long.class);
+
     private final JdbcTemplate jdbc;
     private final ObjectMapper mapper;
     private final RouteCachePublisher routeCache;
     private final MeterRegistry registry;
+    private final StringRedisTemplate redis;
     private final boolean enabled;
     private final int batch;
     private final int maxRetry;
@@ -65,10 +80,23 @@ public class OutboxSyncService {
     private final AtomicLong backlogFailed = new AtomicLong();
     private final AtomicLong oldestAgeSeconds = new AtomicLong();
 
+    /** 活体测试用：不接 Redis，退化为无锁（测试单线程重放，不会与本进程定时任务并发）。 */
     public OutboxSyncService(JdbcTemplate jdbc,
                              ObjectMapper mapper,
                              RouteCachePublisher routeCache,
                              MeterRegistry registry,
+                             boolean enabled,
+                             int batch,
+                             int maxRetry) {
+        this(jdbc, mapper, routeCache, registry, null, enabled, batch, maxRetry);
+    }
+
+    @Autowired
+    public OutboxSyncService(JdbcTemplate jdbc,
+                             ObjectMapper mapper,
+                             RouteCachePublisher routeCache,
+                             MeterRegistry registry,
+                             StringRedisTemplate redis,
                              @Value("${xsl.outbox-sync.enabled:true}") boolean enabled,
                              @Value("${xsl.outbox-sync.batch:500}") int batch,
                              @Value("${xsl.outbox-sync.max-retry:10}") int maxRetry) {
@@ -76,6 +104,7 @@ public class OutboxSyncService {
         this.mapper = mapper;
         this.routeCache = routeCache;
         this.registry = registry;
+        this.redis = redis;
         this.enabled = enabled;
         // 上限 5000：同步器上线前写下的事件全是 status=0，小批次会把新事件压在队尾
         this.batch = Math.max(1, Math.min(batch, 5000));
@@ -111,6 +140,29 @@ public class OutboxSyncService {
      * 放开重放是安全的，条件写只会让已被更高版本取代的死信算成 superseded。定时任务永远传 false。
      */
     public Summary syncOnce(String onlyCode, boolean includeDead) {
+        // 定时任务与手动重放可能重叠：普通 SELECT 无锁时两者会捞到同一批 status=0 事件并发投递，
+        // ensureTenantIndex 双插、markFailure 误把已投递成功的事件记失败。用 Redis 互斥把一轮串行化。
+        String token = null;
+        if (redis != null) {
+            token = UUID.randomUUID().toString();
+            if (!Boolean.TRUE.equals(redis.opsForValue()
+                    .setIfAbsent(SYNC_LOCK_KEY, token, SYNC_LOCK_TTL))) {
+                registry.counter("xsl_outbox_sync_total", "result", "skipped").increment();
+                log.debug("[outbox] 另一轮同步正在执行，本轮跳过");
+                return new Summary(0, 0, 0, 0, 0, 0, (int) backlogPending.get(), oldestAgeSeconds.get());
+            }
+        }
+        try {
+            return doSyncOnce(onlyCode, includeDead);
+        } finally {
+            // 只解自己那把：一轮跑超 60s 时锁已易主，无条件删会解掉后来者
+            if (token != null) {
+                redis.execute(RELEASE_LOCK, List.of(SYNC_LOCK_KEY), token);
+            }
+        }
+    }
+
+    private Summary doSyncOnce(String onlyCode, boolean includeDead) {
         String target = onlyCode == null ? null : onlyCode.trim();
         // status=2 的行 retry_count 已到顶：重放成功置 1，失败由 markFailure 原样退回 2
         String alive = includeDead ? "status IN (0, 2)" : "status = 0";

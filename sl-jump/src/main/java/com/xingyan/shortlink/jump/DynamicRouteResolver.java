@@ -77,9 +77,16 @@ public class DynamicRouteResolver extends JumpChain {
     protected Target chooseTarget(RouteConfig rc, UaClassifier.Profile profile) {
         List<RouteRule> rules = rc.rulesOrEmpty();
         // 生效顺序由 priority 决定，快照里的数组顺序不保证：
-        // 顺序错了不会报错，只会让某条规则永远轮不到、另一条提前生效
+        // 顺序错了不会报错，只会让某条规则永远轮不到、另一条提前生效。
+        // default（unconditional）恒真，必须最后匹配：管理面只校验它的唯一性、不保证它的 priority 最大，
+        // 若配了较小 priority 就会抢在条件规则前面，让整套 UA/设备/时间窗路由静默失效且无告警。
+        // 这里在数据面把无条件规则强制排到末位，作为配置错误的兜底——无论快照怎么排都先条件后默认。
         if (rules.size() > 1) {
-            rules = rules.stream().sorted(java.util.Comparator.comparingInt(RouteRule::priority)).toList();
+            rules = rules.stream()
+                    .sorted(java.util.Comparator
+                            .comparingInt((RouteRule r) -> r.unconditional() ? Integer.MAX_VALUE : r.priority())
+                            .thenComparingInt(RouteRule::priority))
+                    .toList();
         }
         for (RouteRule rule : rules) {
             if (!matches(rule, profile)) {

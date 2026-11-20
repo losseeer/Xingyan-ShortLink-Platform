@@ -12,6 +12,10 @@ import java.util.Set;
  * 归因参数白名单拼接。规则：目标已有 query 用 & 续接、无 query 用 ?；值严格 URL-encode；
  * 只追加白名单参数，禁止覆盖目标原有参数（含白名单键，防参数注入）；
  * query 注入止于首个 #，追加段同样写在 fragment 之前。
+ *
+ * <p>{@code xy_click_id} 是对账键，必须"URL 上的值 == 事件里的值"。目标 URL 自带该键时
+ * （准入层本应拒绝，这是兜底）复用它的值，而不是另生成一个却不写回 URL——后者会让
+ * 落地页带的 ID 与 ClickEvent 记录的 ID 分裂，订单回传按 URL 键永远 join 不上事件。
  */
 public final class AttributionParamMerger {
 
@@ -45,12 +49,14 @@ public final class AttributionParamMerger {
                 appended.put(key, e.getValue());
             }
         }
-        String clickId = "c" + (idGenerator != null ? Long.toString(idGenerator.nextId())
-                : Long.toHexString(System.nanoTime()));
-        String traceId = Long.toHexString(idGenerator != null ? idGenerator.nextId() : System.nanoTime());
-        if (!existing.contains(CLICK_ID_KEY)) {
+        // 对账键同源：目标已带 xy_click_id 时复用它，绝不"URL 一个值、事件另一个值"。
+        String clickId = existingClickId(query);
+        if (clickId == null) {
+            clickId = "c" + (idGenerator != null ? Long.toString(idGenerator.nextId())
+                    : Long.toHexString(System.nanoTime()));
             appended.put(CLICK_ID_KEY, clickId);
         }
+        String traceId = Long.toHexString(idGenerator != null ? idGenerator.nextId() : System.nanoTime());
 
         StringBuilder sb = new StringBuilder(base);
         if (appended.size() > 0) {
@@ -85,6 +91,19 @@ public final class AttributionParamMerger {
             keys.add(rawKey);
         }
         return keys;
+    }
+
+    /** 目标 query 里已有的 xy_click_id 值（键按原样或百分号编码），没有则返回 null。 */
+    private static String existingClickId(String query) {
+        for (String pair : query.split("&")) {
+            if (pair.isEmpty()) continue;
+            int eq = pair.indexOf('=');
+            String rawKey = eq < 0 ? pair : pair.substring(0, eq);
+            if (CLICK_ID_KEY.equals(decodeQuietly(rawKey)) || CLICK_ID_KEY.equals(rawKey)) {
+                return eq < 0 ? "" : decodeQuietly(pair.substring(eq + 1));
+            }
+        }
+        return null;
     }
 
     private static String decodeQuietly(String s) {

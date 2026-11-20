@@ -143,10 +143,20 @@ class Direct302ResolverTest {
     }
 
     @Test
-    void accessLimitExceeded410() {
+    void accessLimitExceeded410StillPublishesDistinguishableEvent() throws Exception {
         when(routes.find("lim00001")).thenReturn(Optional.of(rc(0, null, 100)));
         when(counter.tryConsume("lim00001", 100)).thenReturn(false);
         assertEquals(HttpStatus.GONE, resolver.resolve("lim00001", null).status());
+
+        var cap = org.mockito.ArgumentCaptor.forClass(ProducerRecord.class);
+        verify(kafka).send(cap.capture());
+        String ev = String.valueOf(cap.getValue().value());
+        // 配额耗尽也要进事件流，否则这类点击在 ClickHouse 里凭空消失、看板无法观测
+        int flags = new ObjectMapper().readTree(ev).path("risk_flags").asInt();
+        assertTrue((flags & com.xingyan.shortlink.common.risk.RiskContract.QUOTA_EXHAUSTED_BIT) != 0,
+                ev + "：配额耗尽必须置 bit4");
+        assertTrue((flags & 1) == 0, ev + "：不得占用 bit0（被频控拦下，会污染 blocked_pv）");
+        assertTrue(ev.contains("\"click_id\":\"\""), ev); // 没有跳转目标就没有对账键
 
         when(counter.tryConsume("lim00001", 100)).thenReturn(true);
         assertEquals(HttpStatus.FOUND, resolver.resolve("lim00001", null).status());

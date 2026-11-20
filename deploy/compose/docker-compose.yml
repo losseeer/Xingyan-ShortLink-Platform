@@ -119,7 +119,9 @@ services:
     volumes:
       - ./init/kafka/ensure-topic.sh:/ensure-topic.sh:ro
     environment:
-      TOPIC: shortlink-click
+      # 两个 topic 都由这个一次性容器建好：主流 + 写库失败时的死信流。
+      # 与 sl-consumer application.yml 的 xsl.stats.click-topic / click-dlq-topic 默认值一致。
+      TOPICS: "shortlink-click shortlink-click-dlq"
       PARTITIONS: "4"
       REPLICAS: "1"
     entrypoint: ["/bin/sh", "/ensure-topic.sh"]

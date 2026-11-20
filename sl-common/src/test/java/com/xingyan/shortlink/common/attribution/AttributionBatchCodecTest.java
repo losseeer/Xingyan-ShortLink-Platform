@@ -49,16 +49,40 @@ class AttributionBatchCodecTest {
                 List.of(stat("cp-1", "ch-wechat", M1, 9, 7, 9, 1))), "valid_pv 同理");
         assertNotEquals(id, AttributionBatchCodec.batchId(1001, FROM, TO,
                 List.of(stat("cp-2", "ch-wechat", M1, 9, 7, 8, 1))), "campaign 换了就是另一批事实");
-        assertNotEquals(id, AttributionBatchCodec.batchId(1001, FROM.plusMinutes(1), TO.plusMinutes(1), base),
-                "窗口不同不能共用批次号");
+        assertNotEquals(id, AttributionBatchCodec.batchId(1001, FROM, TO,
+                List.of(stat("cp-1", "ch-wechat", M2, 9, 7, 8, 1))), "桶分钟换了就是另一批事实");
         assertNotEquals(id, AttributionBatchCodec.batchId(1002, FROM, TO, base), "租户不同同理");
+    }
+
+    @Test
+    void queryWindowDriftDoesNotChangeIdWhenBucketContentIsSame() {
+        // 回归：查询窗口来自 now，每轮右移；桶内容没变时必须算出同一个 id，否则幂等永不生效、台账持续膨胀。
+        List<AttributionStat> base = List.of(stat("cp-1", "ch-wechat", M1, 9, 7, 8, 1));
+        String round1 = AttributionBatchCodec.batchId(1001, FROM, TO, base);
+        String round2 = AttributionBatchCodec.batchId(1001, FROM.plusMinutes(1), TO.plusMinutes(1), base);
+        String round3 = AttributionBatchCodec.batchId(1001, FROM.plusMinutes(2), TO.plusMinutes(2), base);
+        assertEquals(round1, round2, "查询窗口右移 1 分钟、桶内容不变 ⇒ 同 id");
+        assertEquals(round1, round3, "右移 2 分钟同样同 id");
+
+        // 迟到让桶变全：hash 变 ⇒ 新 id ⇒ 走按桶覆盖，而不是被幂等丢掉
+        String fuller = AttributionBatchCodec.batchId(1001, FROM.plusMinutes(1), TO.plusMinutes(1),
+                List.of(stat("cp-1", "ch-wechat", M1, 10, 7, 8, 1)));
+        assertNotEquals(round1, fuller, "迟到补全后必须是新 id");
+    }
+
+    @Test
+    void emptyItemsFallBackToQueryWindowForStableId() {
+        // 空批没有 items 可取边界，用调用方窗口兜底，保证空批也稳定
+        assertEquals(AttributionBatchCodec.batchId(1001, FROM, TO, List.of()),
+                AttributionBatchCodec.batchId(1001, FROM, TO, List.of()));
     }
 
     @Test
     void batchIdFitsTheColumnAndReadsWell() {
         String id = AttributionBatchCodec.batchId(1001, FROM, TO,
                 List.of(stat("cp-1", "ch-wechat", M1, 9, 7, 8, 1)));
-        assertTrue(id.startsWith("xsl-1001-202610111232-202610111236-"), id);
+        // 首末桶取 items 自身 minute（此处只有 M1=12:34），不是查询窗口 12:32/12:36
+        assertTrue(id.startsWith("xsl-1001-202610111234-202610111234-"), id);
         // batch_id 落在 VARCHAR(64) 列里，超长会在插入时被截断或报错
         assertTrue(id.length() <= 64, "batch_id 长度 " + id.length() + " 超出列宽 64");
     }

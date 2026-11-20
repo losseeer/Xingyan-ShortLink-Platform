@@ -10,6 +10,7 @@ import org.springframework.jdbc.core.JdbcTemplate;
 import java.util.List;
 import java.util.Map;
 
+import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
@@ -70,6 +71,11 @@ class AccessCounterTest {
         assertTrue(counter.tryConsume("c3", 10));
         assertTrue(registry.counter("xsl_jump_access_counter_total", "result", "rebuild").count() > 0);
         verify(jdbc).queryForList(anyString(), eq("c3"));
+        // 播种 = limit(10) − used(2) − buffer(min(100, 8/4)=2) = 6
+        var args = org.mockito.ArgumentCaptor.forClass(Object[].class);
+        verify(redis, org.mockito.Mockito.times(2))
+                .execute(any(RedisScript.class), any(List.class), args.capture());
+        assertEquals("6", String.valueOf(args.getAllValues().get(1)[0]), "重建播种须按快照算，不能满额");
     }
 
     @Test
@@ -80,5 +86,9 @@ class AccessCounterTest {
                 .thenThrow(new RuntimeException("db down"));
 
         assertTrue(counter.tryConsume("c4", 10), "快照读不到按满额播种，不让一次 DB 故障拒服");
+        var args = org.mockito.ArgumentCaptor.forClass(Object[].class);
+        verify(redis, org.mockito.Mockito.times(2))
+                .execute(any(RedisScript.class), any(List.class), args.capture());
+        assertEquals("10", String.valueOf(args.getAllValues().get(1)[0]), "快照读不到时播种值应为满额上限");
     }
 }

@@ -70,7 +70,7 @@ code_of() { curl -s -o /dev/null -m 20 -w '%{http_code}' "$@"; }
 code_time_of() { # → "<http_code> <秒>"：降级既要给"给了什么"也要给"多久给的"
   curl -s -o /dev/null -m 40 -w '%{http_code} %{time_total}' "$@" | tr -d '\r'
 }
-wal_lines() { cat "$WAL_1"/click-event-*.log "$WAL_2"/click-event-*.log 2>/dev/null | wc -l | tr -d ' '; }
+wal_lines() { cat "$WAL_1"/click-event-*.log* "$WAL_2"/click-event-*.log* 2>/dev/null | wc -l | tr -d ' '; }
 
 create_link() { # create_link <campaign 后缀> <origin 路径> → short_code
   local body resp code

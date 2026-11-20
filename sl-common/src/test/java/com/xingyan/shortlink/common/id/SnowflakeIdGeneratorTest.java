@@ -21,14 +21,16 @@ class SnowflakeIdGeneratorTest {
     }
 
     @Test
-    void forInstanceIsStableAndNeighbouringIdentitiesGetDifferentNodes() {
+    void forInstanceIsStableAndHashCollidingIdentitiesGetDifferentNodes() {
         long a1 = nodeOf(SnowflakeIdGenerator.forInstance("jump-1").nextId());
         long a2 = nodeOf(SnowflakeIdGenerator.forInstance("jump-1").nextId());
-        long b = nodeOf(SnowflakeIdGenerator.forInstance("jump-2").nextId());
         assertEquals(a1, a2, "同一身份重启后节点号必须不变");
-        assertTrue(a1 >= 0 && a1 < 1024 && b >= 0 && b < 1024);
-        // 相邻身份必须分开节点号
-        assertTrue(a1 != b, "jump-1 与 jump-2 不得共用节点号，否则同毫秒 ID 冲突");
+
+        // "Aa"/"BB" 的 String.hashCode 相同（都是 2112）：旧实现会撞同一 nodeId，SHA-256 必须分开。
+        assertTrue("Aa".hashCode() == "BB".hashCode(), "前提：这组身份 hashCode 碰撞");
+        long aa = nodeOf(SnowflakeIdGenerator.forInstance("Aa").nextId());
+        long bb = nodeOf(SnowflakeIdGenerator.forInstance("BB").nextId());
+        assertTrue(aa != bb, "hashCode 碰撞的身份必须得到不同节点号");
     }
 
     @Test

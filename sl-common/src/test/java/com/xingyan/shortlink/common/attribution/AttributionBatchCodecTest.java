@@ -71,9 +71,11 @@ class AttributionBatchCodecTest {
     }
 
     @Test
-    void emptyItemsFallBackToQueryWindowForStableId() {
-        // 空批没有 items 可取边界，用调用方窗口兜底，保证空批也稳定
-        assertEquals(AttributionBatchCodec.batchId(1001, FROM, TO, List.of()),
+    void emptyItemsFallBackToQueryWindow() {
+        // 空批没有桶边界，回退用调用方窗口；不同窗口得到不同 id（不是"稳定"，而是随窗口变）
+        assertNotEquals(AttributionBatchCodec.batchId(1001, FROM, TO, List.of()),
+                AttributionBatchCodec.batchId(1001, FROM.plusMinutes(1), TO.plusMinutes(1), List.of()));
+        assertEquals("xsl-1001-202610111232-202610111236-" + AttributionBatchCodec.checksum(List.of()).substring(0, 10),
                 AttributionBatchCodec.batchId(1001, FROM, TO, List.of()));
     }
 

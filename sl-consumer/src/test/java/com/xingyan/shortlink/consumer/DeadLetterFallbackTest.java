@@ -91,31 +91,31 @@ class DeadLetterFallbackTest {
     }
 
     @Test
-    void chWriteFailureDeadLettersWholeBatchThenAcks() throws Exception {
+    void chWriteFailureThrowsWithoutAckSoContainerRetries() {
         FakeDlq dlq = new FakeDlq();
         StubWriter writer = new StubWriter();
         writer.fail = true;
         var listener = new ClickEventBatchListener(writer, mapper, new SimpleMeterRegistry(), dlq);
 
-        listener.onBatch(List.of(goodRecord(0), goodRecord(1)), ack);
-
+        // CH 是可恢复故障：不转 DLQ、不 ack、抛异常让容器无限退避重试，恢复后一行不少
+        assertThrows(java.io.IOException.class,
+                () -> listener.onBatch(List.of(goodRecord(0), goodRecord(1)), ack));
         assertEquals(3, writer.writeCalls, "应先重试 3 次");
-        assertEquals(2, dlq.calls.get(), "整批 2 条都转死信");
-        assertEquals("ch_write_failed", dlq.lastReason);
-        assertEquals(1, acked.get(), "死信落盘成功后才可提交 offset");
+        assertEquals(0, dlq.calls.get(), "CH 写失败不该进 DLQ（没有回灌路径，等于丢）");
+        assertEquals(0, acked.get(), "写失败时绝不提交 offset");
     }
 
     @Test
-    void deadLetterFailureDoesNotAckSoContainerRetries() throws Exception {
+    void poisonDeadLetterFailureDoesNotAckSoContainerRetries() throws Exception {
         FakeDlq dlq = new FakeDlq();
         dlq.fail = true;
-        StubWriter writer = new StubWriter();
-        writer.fail = true;
-        var listener = new ClickEventBatchListener(writer, mapper, new SimpleMeterRegistry(), dlq);
+        ConsumerRecord<String, String> poison =
+                new ConsumerRecord<>("shortlink-click", 0, 7, "k", "{not json");
+        var listener = new ClickEventBatchListener(new StubWriter(), mapper, new SimpleMeterRegistry(), dlq);
 
+        // 毒消息转 DLQ 失败也不能 ack：否则它既没进 DLQ 也没被处理
         assertThrows(IllegalStateException.class,
-                () -> listener.onBatch(List.of(goodRecord(0)), ack),
-                "写库与死信都失败时必须抛异常，让容器重投");
+                () -> listener.onBatch(List.of(poison), ack));
         assertEquals(0, acked.get(), "死信失败时绝不提交 offset");
     }
 

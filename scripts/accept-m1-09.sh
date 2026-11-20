@@ -111,14 +111,14 @@ clicks "$N_OUTAGE" outage &
 CLICK_JOB=$!
 WAL_PEAK=0
 while kill -0 "$CLICK_JOB" 2>/dev/null; do
-  n=$(cat "$WAL_DIR"/click-event-*.log 2>/dev/null | wc -l | tr -d ' ')
+  n=$(cat "$WAL_DIR"/click-event-*.log* 2>/dev/null | wc -l | tr -d ' ')
   [[ "${n:-0}" -gt "$WAL_PEAK" ]] && WAL_PEAK=$n
   sleep 1
 done
 wait "$CLICK_JOB"
 # 投递回调有超时，批次打完再补采样几轮，覆盖最后几条落盘
 for _ in $(seq 8); do
-  n=$(cat "$WAL_DIR"/click-event-*.log 2>/dev/null | wc -l | tr -d ' ')
+  n=$(cat "$WAL_DIR"/click-event-*.log* 2>/dev/null | wc -l | tr -d ' ')
   [[ "${n:-0}" -gt "$WAL_PEAK" ]] && WAL_PEAK=$n
   sleep 1
 done
@@ -135,13 +135,13 @@ DEADLINE=$(( $(date +%s) + 120 ))
 TOTAL=$(ch "SELECT count() FROM xsl.click_event FINAL WHERE short_code='$CODE'")
 while [ "$(date +%s)" -lt "$DEADLINE" ]; do
   TOTAL=$(ch "SELECT count() FROM xsl.click_event FINAL WHERE short_code='$CODE'")
-  WAL_LINES=$(cat "$WAL_DIR"/click-event-*.log 2>/dev/null | wc -l | tr -d ' ')
+  WAL_LINES=$(cat "$WAL_DIR"/click-event-*.log* 2>/dev/null | wc -l | tr -d ' ')
   [ "$TOTAL" -ge "$((EXPECTED + N_OUTAGE + 1))" ] && break
   sleep 3
 done
 # 故障期间点击 = N_OUTAGE + 1（步骤 7 的 jump-302 探测也计一次）
 check "total-after-replay" "$((EXPECTED + N_OUTAGE + 1))" "$TOTAL"
-WAL_FINAL=$(cat "$WAL_DIR"/click-event-*.log 2>/dev/null | wc -l | tr -d ' ')
+WAL_FINAL=$(cat "$WAL_DIR"/click-event-*.log* 2>/dev/null | wc -l | tr -d ' ')
 if [ "${WAL_FINAL:-0}" -le 2 ]; then echo "PASS wal-drained ($WAL_FINAL lines)"; ((pass++)); else echo "FAIL wal-drained: $WAL_FINAL lines 残留"; ((fail++)); fi
 # 丢失率证据：期望 vs 实际（重复由 event_id 幂等消化，FINAL 计数恰等）
 echo "note: loss-rate evidence expected=$((EXPECTED + N_OUTAGE + 1)) actual=$TOTAL"

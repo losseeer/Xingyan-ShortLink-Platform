@@ -196,7 +196,12 @@ public class LinkService {
         // 配额键存的是按旧上限播种的"剩余次数"：变更后必须删键，让下次点击按快照已用+新上限冷重建，
         // 否则调小上限会让已消耗配额被"复活"、链接超额访问。
         if (req.accessLimit() != null) {
-            redis.delete(com.xingyan.shortlink.common.route.RouteCacheContract.accessCounterKey(code));
+            try {
+                redis.delete(com.xingyan.shortlink.common.route.RouteCacheContract.accessCounterKey(code));
+            } catch (RuntimeException e) {
+                // DB 已提交，不能因 Redis 抖动把本次 PATCH 变成 500；键没删掉就退到原 TTL 到期后重建
+                log.warn("[link] 配额键删除失败，等待 TTL 自然失效 code={}", code, e);
+            }
         }
 
         Map<String, Object> data = new LinkedHashMap<>();

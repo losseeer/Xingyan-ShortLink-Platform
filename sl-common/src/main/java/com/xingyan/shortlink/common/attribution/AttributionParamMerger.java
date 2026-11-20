@@ -19,14 +19,14 @@ import java.util.Set;
  */
 public final class AttributionParamMerger {
 
-    /** 白名单：utm_ 前缀 + 下列精确键；xy_click_id 由本模块生成，不接受调用方传入。 */
+    /** 白名单：utm_ 前缀 + 下列精确键。xy_click_id 不来自 attrs：生成前先复用目标 URL 已有的值。 */
     private static final Set<String> EXACT_WHITELIST =
             Set.of("channel_id", "campaign_id", "promoter_id");
     private static final String CLICK_ID_KEY = "xy_click_id";
     private static final String UTM_PREFIX = "utm_";
 
     /**
-     * @param attrs 归因参数（channel_id/campaign_id/promoter_id/utm_*）；非白名单键与 xy_click_id 被忽略
+     * @param attrs 归因参数（channel_id/campaign_id/promoter_id/utm_*）；非白名单键忽略；xy_click_id 不从此入参取
      * @return 拼接后的 URL + 实际追加的参数对（含 xy_click_id）；attrs 值原样入对，编码由本方法负责
      */
     public static Result merge(String targetUrl, Map<String, String> attrs, SnowflakeIdGenerator idGenerator) {

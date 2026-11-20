@@ -50,6 +50,8 @@ class HmacSignerTest {
         long now = 1_700_000_000_000L;
         assertFalse(HmacSigner.timestampInWindow(Long.MIN_VALUE, now));
         assertFalse(HmacSigner.timestampInWindow(Long.MAX_VALUE, now));
+        // 差值恰为 Long.MIN_VALUE（不溢出，但 abs 仍为负）：必须判越窗
+        assertFalse(HmacSigner.timestampInWindow(Long.MIN_VALUE + now, now));
         // 靠近极值的"合法近邻"必须仍然判在窗口内（差 1ms，不溢出）
         assertTrue(HmacSigner.timestampInWindow(Long.MIN_VALUE, Long.MIN_VALUE + 1));
         assertFalse(HmacSigner.timestampInWindow(Long.MAX_VALUE, Long.MIN_VALUE));

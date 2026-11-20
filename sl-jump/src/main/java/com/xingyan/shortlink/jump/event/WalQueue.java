@@ -85,7 +85,10 @@ public class WalQueue {
         }
     }
 
-    /** 启动时把上次崩溃遗留的 {@code .replaying} 恢复成正式 .log，重新参与重放。 */
+    /**
+     * 启动时把上次崩溃遗留的 {@code .replaying} 恢复成正式 .log 重新参与重放。
+     * 目标同名 .log 可能已在重放期间被新失败事件重建：此时追加合并而不是覆盖，否则那些新事件会丢。
+     */
     public synchronized void recover() {
         if (!Files.isDirectory(dir)) return;
         try (var s = Files.list(dir)) {
@@ -94,7 +97,13 @@ public class WalQueue {
             for (Path p : stuck) {
                 String name = p.getFileName().toString();
                 Path restored = p.resolveSibling(name.substring(0, name.length() - ".replaying".length()));
-                Files.move(p, restored, StandardCopyOption.REPLACE_EXISTING);
+                if (Files.exists(restored)) {
+                    // 已有新写入的同名文件：把遗留内容并进去，不能 REPLACE_EXISTING 覆盖掉新事件
+                    Files.writeString(restored, Files.readString(p), StandardOpenOption.APPEND);
+                    Files.delete(p);
+                } else {
+                    Files.move(p, restored);
+                }
                 log.warn("[wal] 恢复上次崩溃遗留的重放文件 {} → {}", name, restored.getFileName());
             }
         } catch (IOException e) {

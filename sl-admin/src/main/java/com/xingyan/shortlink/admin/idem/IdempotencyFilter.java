@@ -43,7 +43,7 @@ public class IdempotencyFilter extends OncePerRequestFilter {
 
     public static final String HEADER = "Idempotency-Key";
     static final Duration TTL = Duration.ofHours(24);
-    /** 执行中标记只活到请求上限，不跟着结果活 24h：进程被 kill -9 时这把 key 不该被锁一整天。 */
+    /** 占位基础 TTL：执行期间由看门狗续期，请求结束后不再续；进程退出后最多 2 分钟释放（挂死的请求会一直占位）。 */
     static final Duration IN_PROGRESS_TTL = Duration.ofMinutes(2);
     /** 标记前缀，后面接本次请求的随机标识。 */
     static final String IN_PROGRESS = "in-progress:";

@@ -67,6 +67,11 @@ class OutboxSyncServiceLockTest {
         var s = service.syncOnce(null, false);
 
         assertEquals(0, s.scanned());
-        verify(redis).execute(any(), eq(List.of("sl:outbox:sync")), any(Object[].class));
+        // 释放时必须用 setIfAbsent 写入的那把 token，否则会解掉别人的锁（或解不掉自己的）
+        var granted = org.mockito.ArgumentCaptor.forClass(String.class);
+        verify(valueOps).setIfAbsent(eq("sl:outbox:sync"), granted.capture(), any(Duration.class));
+        var released = org.mockito.ArgumentCaptor.forClass(Object[].class);
+        verify(redis).execute(any(), eq(List.of("sl:outbox:sync")), released.capture());
+        assertEquals(granted.getValue(), String.valueOf(released.getValue()[0]));
     }
 }

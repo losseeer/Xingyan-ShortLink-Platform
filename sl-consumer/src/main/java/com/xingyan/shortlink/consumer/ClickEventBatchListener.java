@@ -90,22 +90,18 @@ public class ClickEventBatchListener {
             }
         }
 
-        // 死信转存：写失败的整批 + 解析失败的单条，全部原样转存。
-        // 任何一条转存失败都会抛异常 → 不 ack → 容器重投整批；绝不静默推进 offset。
+        // ClickHouse 是"可恢复故障"：不 ack、转 DLQ 也没用（没有回灌路径），直接抛出让容器无限退避重试。
+        // CH 恢复后整批写成功再提交 offset，对应 DESIGN 8.3「恢复后一行不少」。
         if (writeFailure != null) {
-            log.error("[consume] ClickHouse 写入重试耗尽，整批 {} 条转死信（其中 {} 条解析失败）",
-                    records.size(), poison.size(), writeFailure);
-            for (ConsumerRecord<String, String> r : records) {
-                deadLetters.publish(r, REASON_CH_WRITE);
-                deadLettered.increment();
-            }
-        } else {
-            for (ConsumerRecord<String, String> r : poison) {
-                deadLetters.publish(r, REASON_DESERIALIZE);
-                deadLettered.increment();
-            }
-            consumed.increment(batch.size());
+            log.error("[consume] ClickHouse 写入重试耗尽，整批 {} 条不提交 offset，等待重试", records.size(), writeFailure);
+            throw writeFailure;
         }
+        // 只有解析失败的毒消息进 DLQ：它们重试也不会成功，转存后跳过，避免堵住分区。
+        for (ConsumerRecord<String, String> r : poison) {
+            deadLetters.publish(r, REASON_DESERIALIZE);
+            deadLettered.increment();
+        }
+        consumed.increment(batch.size());
         ack.acknowledge();
     }
 }

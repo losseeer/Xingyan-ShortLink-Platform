@@ -242,8 +242,10 @@ public class AttributionPushService {
     private Map<Long, List<AttributionStat>> aggregate(LocalDateTime from, LocalDateTime to) throws Exception {
         String sql = "SELECT tenant_id, campaign_id, channel_id, toStartOfMinute(click_time) AS minute,"
                 + " count() AS pv, uniqExact(ip_hash) AS uv,"
+                // valid_pv 排除 bit0（频控）与 bit4（配额耗尽）：被拒的点击不是有效访问
                 + " countIf(is_bot = 0 AND bitAnd(risk_flags, "
                 + com.xingyan.shortlink.common.risk.RiskRuleType.RATE_OVER.bit()
+                + " + " + com.xingyan.shortlink.common.risk.RiskContract.QUOTA_EXHAUSTED_BIT
                 + ") = 0) AS valid_pv, countIf(is_bot = 1) AS bot_pv"
                 + " FROM " + clickHouse.database() + ".click_event FINAL"
                 + " WHERE click_time >= '" + CH_TS.format(from) + "' AND click_time < '" + CH_TS.format(to) + "'"

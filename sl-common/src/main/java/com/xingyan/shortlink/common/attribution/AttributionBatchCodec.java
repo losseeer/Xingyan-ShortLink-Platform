@@ -28,9 +28,10 @@ public final class AttributionBatchCodec {
     /** 规范化 items：按 (campaign_id, channel_id, minute) 升序，每行 7 字段用 | 分隔，行间用 , 分隔。 */
     public static String canonical(List<AttributionStat> items) {
         List<AttributionStat> sorted = new ArrayList<>(items == null ? List.of() : items);
-        sorted.sort(Comparator.comparing(AttributionStat::campaignId)
-                .thenComparing(AttributionStat::channelId)
-                .thenComparing(AttributionStat::minute));
+        // nullsFirst：脏数据里的 null 字段不能抛 NPE；与输出侧 nullToEmpty 口径一致
+        sorted.sort(Comparator.comparing(AttributionStat::campaignId, Comparator.nullsFirst(Comparator.naturalOrder()))
+                .thenComparing(AttributionStat::channelId, Comparator.nullsFirst(Comparator.naturalOrder()))
+                .thenComparing(AttributionStat::minute, Comparator.nullsFirst(Comparator.naturalOrder())));
         StringBuilder sb = new StringBuilder(sorted.size() * 48);
         for (int i = 0; i < sorted.size(); i++) {
             if (i > 0) {
@@ -63,12 +64,13 @@ public final class AttributionBatchCodec {
         LocalDateTime first = from;
         LocalDateTime last = to;
         if (items != null && !items.isEmpty()) {
-            LocalDateTime min = items.get(0).minute();
-            LocalDateTime max = min;
+            LocalDateTime min = null;
+            LocalDateTime max = null;
             for (AttributionStat s : items) {
-                LocalDateTime m = s.minute();
-                if (m != null && m.isBefore(min)) min = m;
-                if (m != null && (max == null || m.isAfter(max))) max = m;
+                LocalDateTime m = s == null ? null : s.minute();
+                if (m == null) continue;
+                if (min == null || m.isBefore(min)) min = m;
+                if (max == null || m.isAfter(max)) max = m;
             }
             first = min != null ? min : from;
             last = max != null ? max : to;

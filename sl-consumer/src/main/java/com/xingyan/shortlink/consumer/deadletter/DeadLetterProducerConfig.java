@@ -2,12 +2,16 @@ package com.xingyan.shortlink.consumer.deadletter;
 
 import org.apache.kafka.clients.producer.ProducerConfig;
 import org.apache.kafka.common.serialization.StringSerializer;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
 import org.springframework.beans.factory.annotation.Qualifier;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.context.annotation.Bean;
 import org.springframework.context.annotation.Configuration;
 import org.springframework.kafka.core.DefaultKafkaProducerFactory;
 import org.springframework.kafka.core.KafkaTemplate;
+import org.springframework.kafka.listener.DefaultErrorHandler;
+import org.springframework.util.backoff.ExponentialBackOff;
 
 import java.util.HashMap;
 import java.util.Map;
@@ -33,5 +37,22 @@ public class DeadLetterProducerConfig {
         props.put(ProducerConfig.VALUE_SERIALIZER_CLASS_CONFIG, StringSerializer.class);
         props.put(ProducerConfig.ACKS_CONFIG, "all");
         return new KafkaTemplate<>(new DefaultKafkaProducerFactory<>(props));
+    }
+
+    /**
+     * 监听容器错误处理：ClickHouse 写入失败抛出的异常在此无限退避重试，不提交 offset、不跳过。
+     * Spring 默认 10 次后跳过并提交 offset——长停机时会丢数据，与 DESIGN 8.3 冲突。
+     * 指数退避封顶 60s，避免空转打爆 CH。
+     */
+    @Bean
+    public DefaultErrorHandler kafkaRetryHandler() {
+        Logger log = LoggerFactory.getLogger(DeadLetterProducerConfig.class);
+        ExponentialBackOff backOff = new ExponentialBackOff(1000L, 2.0);
+        backOff.setMaxInterval(60_000L);
+        backOff.setMaxAttempts(Integer.MAX_VALUE);
+        DefaultErrorHandler handler = new DefaultErrorHandler((record, ex) ->
+                log.error("[consume] 重试期间仍失败（无限重试中，offset 不推进）", ex), backOff);
+        handler.setAckAfterHandle(false);
+        return handler;
     }
 }

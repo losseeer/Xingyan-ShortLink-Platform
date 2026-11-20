@@ -109,7 +109,7 @@ abstract class JumpChain implements JumpResolver {
         if (!limited.allowed()) {
             // 被拦的点击没有跳转目标，也就没有 URL 上的 xy_click_id。click_id 留空串而不是造一个：
             // "查不到订单"和"这一击没落到落地页"必须是两件事
-            publish(buildEvent(code, rc, "", String.valueOf(idGenerator.nextId()), ipHash, request, profile,
+            publish(buildEvent(code, rc, "", Long.toHexString(idGenerator.nextId()), ipHash, request, profile,
                     ua.fingerprint(), risk.evaluate(userAgent, header(request, "Referer"), ip, true)));
             return count(JumpDecision.rateLimited("访问过于频繁，请稍后再试", limited.retryAfterSeconds()));
         }
@@ -118,7 +118,7 @@ abstract class JumpChain implements JumpResolver {
             // 配额耗尽与频控拦下一样是"一次真实发生的点击"，必须进事件流，否则这类流量在数据上凭空消失。
             // 但它不是被频控拦下（bit0），不污染 blocked_pv 口径：用独立的 bit4 标事实，click_id 同样留空
             // （没有跳转目标就没有 URL 上的对账键）。评分仍照常做，只是 rateLimited=false。
-            ClickEvent denied = buildEvent(code, rc, "", String.valueOf(idGenerator.nextId()), ipHash, request,
+            ClickEvent denied = buildEvent(code, rc, "", Long.toHexString(idGenerator.nextId()), ipHash, request,
                     profile, ua.fingerprint(), risk.evaluate(userAgent, header(request, "Referer"), ip, false));
             denied.setRiskFlags(denied.getRiskFlags() | RiskContract.QUOTA_EXHAUSTED_BIT);
             publish(denied);

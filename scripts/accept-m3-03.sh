@@ -215,10 +215,13 @@ echo "-- C 校验和：接收端重算，不信发送端"
 # 在脚本里独立造一个自洽批次（规范化串 = campaign|channel|分钟epochUTC|pv|uv|valid|bot，行间逗号）。
 # 独立算有两层意义：接收端确实在重算而不是照抄发送端给的串；Java 两端没跑偏。
 # 批次号由内容算出来，所以窗口与 items 都在脚本里定——不能借用真实链路那个 id（它盖的是整个窗口的所有桶）。
+# 内容寻址：首末桶取 items 自身的 minute（这里只有一个桶，first=last=minute），与查询窗口 from/to 无关；
+# Java 侧 AttributionBatchCodec.batchId 同此算法，故脚本独立实现也必须按 items 边界算，否则接收端重算会对不上。
 CP="$CP" CHN="$CH" MIN="$MINUTE" PV=12 UV="$CH_UV" VA=12 BO=0 TEN="$TENANT" python3 - > "$SYN_FILE" <<'PYSYN'
 import os, json, hashlib, datetime
 minute = datetime.datetime.strptime(os.environ["MIN"], "%Y-%m-%d %H:%M:%S")
 frm, to = minute, minute + datetime.timedelta(minutes=1)
+first, last = minute, minute   # items 只有一个桶：首末桶都是它；信封 from/to 仍用窗口做桶范围校验
 # items.minute 与信封的 from/to 一律 ISO（'T'）：Jackson 的 LocalDateTime 反序列化不认空格形式，
 # 混用会让一个内容完全正确的批次被判成"请求体不合法"——报的还是解析错，看不出是格式约定不一致。
 iso = "%Y-%m-%dT%H:%M:%S"
@@ -227,7 +230,7 @@ row = "%s|%s|%d|%s|%s|%s|%s" % (os.environ["CP"], os.environ["CHN"], epoch,
                                 os.environ["PV"], os.environ["UV"], os.environ["VA"], os.environ["BO"])
 checksum = hashlib.sha1(row.encode()).hexdigest()
 fmt = "%Y%m%d%H%M"
-batch_id = "xsl-%s-%s-%s-%s" % (os.environ["TEN"], frm.strftime(fmt), to.strftime(fmt), checksum[:10])
+batch_id = "xsl-%s-%s-%s-%s" % (os.environ["TEN"], first.strftime(fmt), last.strftime(fmt), checksum[:10])
 body = {"batch_id": batch_id, "tenant_id": int(os.environ["TEN"]),
         "from": frm.strftime(iso), "to": to.strftime(iso),
         "checksum": checksum,

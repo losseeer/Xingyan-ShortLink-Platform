@@ -44,9 +44,21 @@ public class MockAttributionService {
 
     @Transactional
     public Outcome ingest(AttributionBatch batch) {
+        // 入口判空：持有合法密钥的调用方也可能发缺字段的 JSON，Jackson 绑定成 null。
+        // 不在入口挡住，下面 from/to、minute 的 isBefore 会抛 NPE→500，既不走 reject 也不入台账。
+        if (batch == null || batch.from() == null || batch.to() == null || batch.checksum() == null
+                || batch.batchId() == null) {
+            throw reject(HttpStatus.BAD_REQUEST, ErrorCode.VALIDATION_FAILED,
+                    "批次缺少必填字段（from/to/checksum/batch_id）");
+        }
         List<AttributionStat> items = batch.items() == null ? List.of() : batch.items();
         if (items.isEmpty()) {
             throw reject(HttpStatus.BAD_REQUEST, ErrorCode.VALIDATION_FAILED, "items 为空：没有内容的批次不该发出来");
+        }
+        for (AttributionStat s : items) {
+            if (s == null || s.minute() == null) {
+                throw reject(HttpStatus.BAD_REQUEST, ErrorCode.VALIDATION_FAILED, "items 里有缺 minute 的桶");
+            }
         }
         if (!batch.from().isBefore(batch.to())) {
             throw reject(HttpStatus.BAD_REQUEST, ErrorCode.VALIDATION_FAILED, "窗口不合法：from 必须早于 to");

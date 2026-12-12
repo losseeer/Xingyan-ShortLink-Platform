@@ -35,5 +35,6 @@ docs/PROBLEMS_AND_SOLUTIONS.md
 __pycache__/
 
 .tutor/
-.tutorignore/
 .workbuddy/
+
+.tutorignore

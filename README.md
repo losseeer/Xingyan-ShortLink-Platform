@@ -2,8 +2,6 @@
 
 演出票务场景的短链与渠道归因平台：主办方在抖音、微博、微信分发一条短链，用户点击后 302 直达购票页并携带归因参数；点击事件经 Kafka 进入 ClickHouse，渠道看板据此区分有效点击与疑似刷量。
 
-当前实现是单机 Docker Compose（16 GB 主机可跑），容量与 SLO 以「单机可证伪」为口径；生产化改造的差距与路径见本机 `docs/PRODUCTION_PLAN.md`。设计与计划的权威来源是本机 `docs/DESIGN.md`（v2.24.0）与 `docs/DEVELOPMENT_PLAN.md`；这三份文档不进版本控制，仓库内保留的是 [docs/wiki/](docs/wiki/)。
-
 ## 架构
 
 ```

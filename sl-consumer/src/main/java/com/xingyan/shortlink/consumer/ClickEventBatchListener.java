@@ -20,17 +20,16 @@ import java.util.List;
 /**
  * 批量消费 → ClickHouse：写成功才提交 offset，重复由 event_id + ReplacingMergeTree 幂等消化。
  *
- * <p>失败不再吞掉：解析失败与写库失败的事件原样转存 DLQ（{@link DeadLetterPublisher}），
- * 只有"事件已落 ClickHouse 或已落 DLQ"才提交 offset。写库失败走进程内 3 次重试，
- * 耗尽后整批判死信；死信投递本身失败则抛异常，让容器重投、不推进 offset。
- * 因此任一事件不会两条路都丢——这是 DESIGN §6.3/§8.3"恢复后一行不少"的兜底。
+ * <p>失败分两类，处置相反：解析失败是不可重试的毒消息，原样转存 DLQ（{@link DeadLetterPublisher}）
+ * 后跳过、照常提交 offset；写库失败是可恢复故障，进程内重试 3 次后抛异常——不 ack、不进 DLQ，
+ * 让容器退避重投，CH 恢复后整批写成功再提交，这是 DESIGN §8.3"恢复后一行不少"的兜底。
+ * 写库失败不转 DLQ 是刻意的：CH 侧的失败批次没有回灌路径，转存等于丢。
  */
 @Component
 public class ClickEventBatchListener {
 
     private static final Logger log = LoggerFactory.getLogger(ClickEventBatchListener.class);
     private static final String REASON_DESERIALIZE = "deserialize_error";
-    private static final String REASON_CH_WRITE = "ch_write_failed";
 
     private final ClickHouseWriter writer;
     private final ObjectMapper mapper;

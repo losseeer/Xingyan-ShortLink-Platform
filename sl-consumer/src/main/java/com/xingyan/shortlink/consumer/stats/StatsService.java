@@ -40,7 +40,8 @@ public class StatsService {
      * 分类只读 risk_flags 的位与 is_bot，不读 risk_score：分数是多个来源叠加的量，
      * 拿它做区间判断会随规则分值静默换含义。
      *
-     * 一条既被拦下又被判成 bot 的点击同时计入 blocked_pv 与 bot_pv，故 valid + blocked + bot >= pv。
+     * 一条既被拦下又被判成 bot 的点击同时计入 blocked_pv 与 bot_pv。
+     * 但配额耗尽（bit4）既不计入 valid_pv 也不计入 blocked_pv，故三者之和可能小于 pv。
      */
     // 掩码引用位契约常量；比较用 != 0 而非 = 1，位值调整后不会静默算错。
     // valid_pv 同时排除 bit0（频控拦住）与 bit4（配额耗尽拦住）：两者都是被拒，不是有效访问。

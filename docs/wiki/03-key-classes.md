@@ -155,7 +155,8 @@ L1 Caffeine（30s，含空结果）→ L2 `sl:r:{code}` → L3 `link_route`；�
 ### `AccessCounter` · 配额扣减
 
 `sl:cnt:{code}` Lua 原子扣减，返回 `-1` 耗尽、`-2` 键缺失。键缺失时按
-`access_limit − access_used − 重建缓冲` 播种；键不绑定路由版本，改小上限最多等一个 TTL 生效。
+`access_limit − access_used − 重建缓冲` 播种；键不绑定路由版本，故管理面改 `access_limit` 时删键，
+下次点击按新上限冷重建（只有删键失败才等 TTL 到期）。
 
 ### `RiskScorer` / `RiskService` / `RiskRuleSource`
 
@@ -193,8 +194,9 @@ Redis Pub/Sub 订阅，收到即清对应 L1 或标记快照过期。尽力而�
 
 ### `ClickEventBatchListener` · 批量消费
 
-`batch=true` + `manual_immediate`：整批成功才 ack。单条反序列化失败丢弃计数；
-整批写失败 3 次退避后转死信；死信也失败则抛异常、不提交 offset（Kafka 重投）。
+`batch=true` + `manual_immediate`：整批成功才 ack。单条反序列化失败转死信后跳过（毒消息重试无用）；
+整批写失败先做 3 次进程内退避重试，仍失败则抛异常——不 ack、不转死信，让容器退避重投，
+CH 恢复后整批写成功再提交 offset（死信投递本身失败同样抛异常、不推进 offset）。
 
 ### `ClickHouseWriter` · CH 写入与查询
 
@@ -213,8 +215,8 @@ HTTP + `JSONEachRow`，`async_insert=1&wait_for_async_insert=1`（`wait=1` 是 o
 
 ### `DeadLetterPublisher`
 
-把写不进 CH 的原始 `ConsumerRecord` 原样转 DLQ，头里带原 topic/partition/offset 与失败原因。
-同步等 broker 确认（≤5s）：死信本身失败时绝不推进主 offset。
+把解析失败的毒消息按原始 `ConsumerRecord` 原样转 DLQ，头里带原 topic/partition/offset 与失败原因。
+同步等 broker 确认（≤5s）：死信本身失败时绝不推进主 offset。CH 写失败不走这里（无回灌路径，靠整批重试）。
 
 ---
 

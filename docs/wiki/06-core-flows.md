@@ -70,10 +70,9 @@ jump ──send(键=short_code)──> Kafka shortlink-click (4 分区)
 
 consumer（batch=true, max-poll-records=5000, concurrency=4, manual_immediate）
    ① 整批序列化为 JSONEachRow → POST ClickHouse（async_insert=1&wait_for_async_insert=1）
-   ② 单条脏消息：丢弃并计数（不拖垮整批）
-   ③ 整批写失败：3 次退避重试后 → DeadLetterPublisher 写 shortlink-click-dlq
+   ② 单条脏消息：DeadLetterPublisher 写 shortlink-click-dlq 后跳过（带原 topic/partition/offset 头，供重放）
         · 同步等 broker 确认（≤5s），确认不了就不提交 offset
-        · DLQ 头带原 topic/partition/offset 与失败原因，供重放
+   ③ 整批写失败：3 次进程内退避重试，仍失败则抛异常——不 ack、不转死信，由容器退避重投
    ④ 成功后才提交 offset
 ```
 
@@ -182,7 +181,7 @@ Redis 是权威值、MySQL 是快照。快照放独立列而不是 `route_json` 
 | Redis 挂 | 频控退化进程内（`mode=local`）、配额按快照重建；302 全部拿到 | 每击 44ms → 560ms（要等一次调用失败才回落） |
 | Kafka 挂 | 事件落 WAL，302 不受影响 | 事件延迟，WAL 积压（`xsl_jump_wal_backlog_bytes`） |
 | consumer 挂 | 事件在 Kafka 堆积；统计停在旧数据 | lag 增长 |
-| ClickHouse 挂 | 统计 503 + `SL-5000`；消费重试/转死信 | 看板不可用，事件不丢（DLQ） |
+| ClickHouse 挂 | 统计 503 + `SL-5000`；消费整批退避重试（不 ack，逐轮重投） | 看板不可用，事件留在 Kafka 不丢 |
 | 单台 jump 挂 | nginx `max_fails=3 fail_timeout=5s` 摘除 | 另一实例继续服务 |
 
 完整逐行演练见 [drill-8-3.sh](../../scripts/drill-8-3.sh)（41/41）与 `bench/reports/2026-10-15-1501-m3-drill-8-3.md`。

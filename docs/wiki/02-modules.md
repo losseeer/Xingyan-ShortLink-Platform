@@ -142,7 +142,7 @@ route 存在性（三级读） → status / 过期 → UA 分类（容器 + 设�
 |---|---|
 | 批量消费 | `ClickEventBatchListener`：`batch=true`，`max-poll-records=5000`，`concurrency=4`，手动 ack |
 | 写 CH | `ClickHouseWriter`：HTTP + `JSONEachRow`，`async_insert=1&wait_for_async_insert=1` |
-| 死信 | `DeadLetterPublisher`：写不进 CH 的事件原样转 `shortlink-click-dlq`（带原 topic/partition/offset 头） |
+| 死信 | `DeadLetterPublisher`：解析失败的毒消息原样转 `shortlink-click-dlq`（带原 topic/partition/offset 头） |
 | 统计查询 | `StatsController` + `StatsService`：5 条只读接口，全部读 `click_event FINAL` |
 | 归因回传 | `AttributionPushService`：5 分钟一轮、回看 6 个已关闭分钟，POST 给宣发平台 |
 

@@ -17,7 +17,8 @@ import java.util.Map;
 /**
  * access_limit 剩余次数原子扣减，键 {@code sl:cnt:{code}}，播种时带 {@code KEY_TTL_SECONDS} 秒 TTL。
  * Lua 返回 {@code -1} 表示配额耗尽，{@code -2} 表示键缺失、需要按快照重建。
- * 键不绑定路由版本，所以管理面改小上限后最多还要等一个 TTL 才生效；到期走的是既有的重建路径。
+ * 键不绑定路由版本，所以管理面改 access_limit 时必须删键（{@code LinkService.update} 已这么做）：
+ * 下次点击按"快照已用 + 新上限"冷重建；只有删键失败才退到 TTL 到期重建。
  */
 @Component
 public class AccessCounter {

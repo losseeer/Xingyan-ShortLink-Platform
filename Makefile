@@ -54,7 +54,7 @@ mysql-rotate:
 	@bash scripts/rotate-mysql-password.sh
 
 db-init:
-	@for f in deploy/compose/init/mysql/*.sql; do echo "--> $$f"; $(MYSQL_EXEC) < $$f; done
+	@for f in deploy/compose/init/mysql/*.sql; do echo "--> $$f"; $(MYSQL_EXEC) < $$f || exit 1; done
 	$(MYSQL_EXEC) -e "SELECT tenant_id, name FROM xsl_base.tenant ORDER BY tenant_id;"
 
 # ClickHouse 表结构幂等重放：镜像的 entrypoint 只在**新建卷**时跑 init 脚本，

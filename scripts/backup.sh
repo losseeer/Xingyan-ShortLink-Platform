@@ -86,7 +86,7 @@ echo "  mysql dump=${MYSQL_BYTES} bytes  tables=$(printf '%s\n' "$C1" | wc -l | 
 #                      指标恒定 ⇒ 聚合值才是这张表的可靠锚点（也正是看板读的东西）
 # BACKUP 不是原子的对照点：consumer 一直在追加，所以一律记语句前/语句后两个数，验证时要求落回区间。
 step "clickhouse BACKUP → $CH_IN_CTR"
-AGG_CH='sum(pv), sum(bot_pv), sum(wx_pv), sum(douyin_pv), sum(browser_pv), uniq(uv_state)'
+AGG_CH='sum(pv), sum(bot_pv), sum(wx_pv), sum(douyin_pv), sum(browser_pv), uniqMerge(uv_state)'
 BEFORE_E=$(CHQ "SELECT count() FROM xsl.click_event")
 AGG0=$(CHQ "SELECT $AGG_CH FROM xsl.click_stat_minute" | tr '\t' ' ')
 BACKUP_SQL="BACKUP TABLE xsl.click_event, TABLE xsl.click_stat_minute TO File('$CH_IN_CTR')"

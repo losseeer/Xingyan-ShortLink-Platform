@@ -141,7 +141,7 @@ check "ch-click_event-columns" "$(CHQ "SELECT count() FROM system.columns WHERE 
 
 # 聚合表（SummingMergeTree）改比指标：同键行被折叠时 pv/bot_pv/… 相加，行数会变而指标恒定，
 # 所以这张表的"读回来对不对"只能看 sum——恰好也是看板真正读的那六个量。
-AGG_CH='sum(pv), sum(bot_pv), sum(wx_pv), sum(douyin_pv), sum(browser_pv), uniq(uv_state)'
+AGG_CH='sum(pv), sum(bot_pv), sum(wx_pv), sum(douyin_pv), sum(browser_pv), uniqMerge(uv_state)'
 NAMES="pv bot_pv wx_pv douyin_pv browser_pv uv"
 SB=$(mval ch_stat_agg_before); SA=$(mval ch_stat_agg_after)
 GOT_AGG=$(CHQ "SELECT $AGG_CH FROM xsl.click_stat_minute_vfy" | tr '\t' ' ')

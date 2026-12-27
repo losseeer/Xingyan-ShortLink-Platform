@@ -151,7 +151,7 @@ echo "== $pass passed, $fail failed =="
 ch "ALTER TABLE xsl.click_event DELETE WHERE short_code = '$CODE'" >/dev/null
 for DB in xsl_00 xsl_01; do
   $MYSQL_EXEC -uroot "$DB" -e \
-    "DELETE FROM short_link WHERE short_code='$CODE'; DELETE FROM link_route WHERE short_code='$CODE'; DELETE FROM code_tenant_index WHERE short_code='$CODE'; DELETE FROM short_code_pool WHERE short_code='$CODE'; DELETE FROM outbox WHERE entity_id='$CODE';" 2>/dev/null
+    "DELETE FROM short_link WHERE short_code='$CODE'; DELETE FROM link_route WHERE short_code='$CODE'; DELETE FROM code_tenant_index WHERE short_code='$CODE'; DELETE FROM short_code_pool WHERE short_code='$CODE'; DELETE FROM outbox WHERE aggregate_id='$CODE';" 2>/dev/null
 done
 docker exec xsl-redis-1 redis-cli DEL "sl:r:$CODE" "sl:r:nx:$CODE" "sl:code:$CODE" "sl:cnt:$CODE" >/dev/null
 for k in $(docker exec xsl-redis-1 redis-cli KEYS "sl:rl:$CODE:*" | tr -d '\r'); do docker exec xsl-redis-1 redis-cli DEL "$k" >/dev/null; done

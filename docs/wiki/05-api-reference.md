@@ -48,9 +48,11 @@ admin 侧缺 `X-Tenant-Id` 或格式非法一律 `401 SL-4010`（提示"必须�
 | 正常 302 | 302 | `Location` 为拼接归因参数后的目标 URL |
 | 中间页 | 200 | 仅在规则 `target_type` 为 `app_scheme` / `wx_urllink` / `intermediate` 时；一律 `Cache-Control: no-store` |
 | 频控 | 429 | 带 `Retry-After`；事件仍入库，`risk_flags` 置 bit0 |
-| 停用/封禁 | 403 | `SL-4030` |
-| 过期/超配额 | 410 | `SL-4101`（配额耗尽同时置 bit4） |
-| 不存在 | 404 | `SL-4040` |
+| 停用/封禁 | 403 | 文案「短链已停用或被封禁」 |
+| 过期/超配额 | 410 | 文案「短链已过期」/「短链访问次数已达上限」（后者同时置 bit4） |
+| 不存在 | 404 | 文案「短链不存在或已删除」 |
+
+数据面这几个 4xx 一律是极简 HTML 落地页（`JumpController.landingPage`，只回状态码与文案），**不带 `SL-xxxx` 错误码**——错误码只出现在管理面/统计面的 JSON 信封里。
 
 归因拼接规则：白名单参数（`utm_source` 等）透传、`xy_click_id` 插入、非白名单参数丢弃，插在 `#fragment` 之前；
 逐字符行为由 [accept-m1-07.sh](../../scripts/accept-m1-07.sh) 与 `accept-m2-35.sh` 断言。
@@ -187,6 +189,8 @@ admin 侧缺 `X-Tenant-Id` 或格式非法一律 `401 SL-4010`（提示"必须�
 | `SL-4290` | `TENANT_QUOTA_EXCEEDED` | 租户配额 | 429 |
 | `SL-4291` | `RATE_LIMITED` | 频控命中 | 429 |
 | `SL-5000` | `INTERNAL_ERROR` | 内部错误（含 CH 不可达） | 500 / 503 |
+
+这些码只出现在 JSON 信封响应里（管理面 / 统计面）。数据面（jump）的 4xx 是 HTML 落地页，不带错误码，见 §3。
 
 ---
 

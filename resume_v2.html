@@ -1,0 +1,94 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<title>程中凯 - 简历</title>
+<style>
+  @page { size: A4; margin: 9mm 10mm; }
+  * { box-sizing: border-box; }
+  html, body { margin: 0; padding: 0; }
+  body {
+    font-family: "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei", "Helvetica Neue", Arial, sans-serif;
+    font-size: 10.1px;
+    line-height: 1.66;
+    color: #262626;
+    -webkit-font-smoothing: antialiased;
+  }
+  .page { width: 190mm; margin: 0 auto; }
+  .name { text-align: center; font-size: 19px; font-weight: 700; letter-spacing: 1px; margin: 0 0 3px; }
+  .contact, .target { text-align: center; font-size: 9.6px; color: #333; margin: 1px 0; }
+  .contact a { color: #333; text-decoration: none; }
+  .rule { border-top: 1.6px solid #333; margin: 4px 0 0; }
+  h2 {
+    font-size: 11.8px; font-weight: 700; margin: 7px 0 0;
+    padding-bottom: 2px; border-bottom: 1.2px solid #333; letter-spacing: .5px;
+  }
+  .row { display: flex; justify-content: space-between; align-items: baseline; }
+  .edu { margin: 2px 0; }
+  .edu .date, .proj .date { white-space: nowrap; color: #333; }
+  ul { margin: 2px 0 0; padding-left: 17px; }
+  li { margin: 1.5px 0; }
+  p { margin: 2px 0; }
+  .proj-title { font-size: 11.4px; font-weight: 700; margin-top: 6px; }
+  .label { font-weight: 700; }
+  .proj p { margin: 1px 0; }
+  strong { font-weight: 700; }
+  @media print { .page { width: auto; } }
+</style>
+</head>
+<body>
+<div class="page">
+
+  <div class="name">程中凯</div>
+  <div class="contact">电话：19599930651 ｜ 邮箱：<a href="mailto:dedsecczk@foxmail.com">dedsecczk@foxmail.com</a> ｜ <strong>GitHub</strong>：<a href="https://github.com/losseeer">github.com/losseeer</a></div>
+  <div class="target">期望岗位：后端 / Agent 开发实习 ｜ 期望城市：杭州 / 上海 / 南京 / 苏州</div>
+  <div class="rule"></div>
+
+  <h2>教育背景</h2>
+  <div class="edu row"><div><strong>东南大学｜计算机技术&nbsp;&nbsp;硕士在读</strong></div><div class="date"><strong>2025.09-2028.06</strong></div></div>
+  <div class="edu row"><div><strong>金陵科技学院｜计算机科学与技术&nbsp;&nbsp;本科</strong></div><div class="date"><strong>2021.09-2025.06</strong></div></div>
+
+  <h2>专业技能</h2>
+  <ul>
+    <li>熟练掌握 Java 与 Spring Boot，熟悉 MyBatis-Plus 与 Spring Cloud Gateway，理解分层架构与 RESTful 接口规范。</li>
+    <li>熟练掌握 MySQL、PostgreSQL 核心用法，深入理解索引、事务、日志、MVCC、锁、主从同步等原理，具备实际 SQL 调优能力。</li>
+    <li>熟练使用 Redis，了解常见缓存读写策略，熟悉 Redis 单线程、持久化机制、主从复制、哨兵机制、内存管理等知识。</li>
+    <li>熟悉 Kafka 消息队列，能够进行消息生产与消费，熟悉消息丢失、消息积压、消息重复等问题的解决方案。</li>
+    <li>熟悉 TypeScript / Node.js 与 Fastify，能独立完成后端服务到 Vue / React 前端的端到端交付，熟悉 Docker Compose 编排与 Nginx 反向代理。</li>
+    <li>熟悉 RAG 全链路，掌握文档解析、切片、向量化建库与检索增强，以及关键词检索、向量检索与 RRF 重排序；熟悉企业级知识库梳理与搭建。</li>
+    <li>熟悉 AI 工程化开发，常用 Claude Code 等 AI 开发工具；熟悉 LangChain、LangGraph 等 Agent 开发框架。能将 MCP、Skill 沉淀为工程化实践，提升开发效率。</li>
+    <li>熟悉 Agent 系统设计，具备独立 Agent 项目开发经验，深入理解 Agent Harness 的设计与工程实现，覆盖工具调度机制、分层记忆系统与自动化评测体系。</li>
+  </ul>
+
+  <h2>项目经历</h2>
+  <div class="proj">
+    <div class="row proj-title"><div>星演 — 高并发短链与渠道归因平台</div><div class="date">2026.06-2026.8</div></div>
+    <p><span class="label">项目描述：</span>面向演出票务多渠道投放的高并发短链与归因平台，主办方在抖音、微博、微信等渠道分发短链，用户点击后经 302 直达购票页并携带归因参数；系统拆分为管理后台、<strong>无状态跳转服务</strong>与异步事件链路三层，跳转与统计读写分离，点击事件经 Kafka 异步写入 ClickHouse，支撑归因回传与对账。</p>
+    <p><span class="label">技术栈：</span><strong>Java 17 + Spring Boot + MyBatis-Plus + ShardingSphere + MySQL + Redis + Kafka + ClickHouse + Caffeine + Nginx</strong></p>
+    <p><span class="label">项目亮点：</span></p>
+    <ul>
+      <li><strong>高并发跳转与三级缓存：</strong>以 Nginx 轮询双实例承接突发流量，跳转服务无状态，与管理后台物理隔离；构建 <strong>Caffeine → Redis → MySQL</strong> 三级缓存，<strong>空值标记</strong>防穿透、<strong>Lua 版本比较写回</strong>防旧值覆盖，按状态、过期时间与路由规则决定 302 或中间页，禁用 301 避免缓存架空点击统计；压测 <strong>5,000+ QPS、P99 21ms</strong>。</li>
+      <li><strong>事件链可靠投递：</strong>点击事件按<strong>短链标识</strong>分区异步写入 Kafka，发送失败落本地 <strong>WAL</strong> 定时重放，保证至少一次；消费端整批写入 ClickHouse 成功后再提交 offset、整批失败退避重试后转入死信队列，并以<strong>事件唯一标识</strong>配合<strong>去重表引擎</strong>兜底重复数据，实现消费幂等；<strong>调优异步写入</strong>与批量参数后吞吐提升至 <strong>18,193 events/s。</strong></li>
+      <li><strong>多实例路由缓存一致性：</strong>针对多实例缓存导致的<strong>配置更新滞后</strong>，以数据库版本号为唯一版本依据，结合<strong>版本条件写入、本地消息表补偿与 Redis 广播失效</strong>三重机制；写缓存与回源均做版本校验，避免并发更新与延迟消息覆盖新配置，广播丢失仅使更新变慢并由 L1 的 30s TTL 自愈；路由生效时间由 <strong>30s 降至 ≤100ms</strong>。</li>
+      <li><strong>请求风控与鉴权：</strong>使用 Redis Lua <strong>固定槽频控</strong>拦截恶意点击，超限返回 <strong>429 且不扣配额</strong>，频控排在配额前、状态校验后，避免刷量消耗配额与随机短码建键造成键膨胀；结合可信代理 IP 与 UA 特征，以<strong>事实位 + 分数</strong>记录拦截与评分，Redis 异常时降级本地计数；管理接口采用 <strong>HMAC 验签、时间戳窗口与 nonce 防重放</strong>。</li>
+      <li><strong>归因回传与对账：</strong>302 按白名单拼接归因参数并携带<strong>点击标识</strong>，按已关闭的分钟时间桶从<strong>点击明细</strong>实时计算访问量、去重访客、有效点击与机器流量；每 5 分钟组批，<strong>批次号由分钟边界与内容哈希生成</strong>，附带校验和并签名回传，接收方重算校验、同批次幂等累加，任一批次均可追溯核对、差异可定位到具体分钟桶。</li>
+    </ul>
+  </div>
+
+  <div class="proj">
+    <div class="row proj-title"><div>Codebase Tutor — 本地代码仓库助教 Agent</div><div class="date">2026.09-2026.11</div></div>
+    <p><span class="label">项目描述：</span>面向开发者理解陌生代码库、开展项目内练习，构建<strong>本地代码学习 Agent</strong>，提供架构全景、证据引用问答与编程练习；源码与静态分析数据全程留在本机，采用「静态分析 → 工具取证 → 证据引用问答 → 练习判分」链路，支持自定义技能与 MCP 扩展，配合分层记忆与离线评测闭环，保证回答可溯源、改动可回归。</p>
+    <p><span class="label">技术栈：</span><strong>TypeScript + Node.js + Fastify + SQLite + Tree-sitter WASM + SSE + React + MCP + Docker</strong></p>
+    <p><span class="label">项目亮点：</span></p>
+    <ul>
+      <li><strong>代码库结构化分析：</strong>基于 <strong>Tree-sitter 语法解析</strong>构建多语言静态分析流水线；抽取符号并解析导入关系、调用链与类型派发，汇成依赖图、框架入口与逐文件摘要；另产出<strong>控制流、数据流、类型关系与注册索引</strong>四类静态事实，与模型生成的摘要分开存储，避免变更触发重复摘要，保证每条结论可复核。</li>
+      <li><strong>摘要缓存与增量索引：</strong>缓存以<strong>契约、模型版本与内容哈希</strong>共同标识，新增静态事实不触发重新摘要；文件监听按反向依赖影响面只重算受影响文件，多仓<strong>按需挂载</strong>、超限按 <strong>LRU 策略</strong>卸载；迭代切片与提示词后，低覆盖切片由 164/213 降至 10/213、标识符率由 40.4% 升至 <strong>95.3%</strong>；<strong>4 路并发</strong>把导入耗时<strong>降低约 69%</strong>。</li>
+      <li><strong>工具系统编排：</strong>将代码问答、架构浏览与练习统一到 <strong>ReAct 工具循环</strong>，按工作区与任务筛选工具集，依<strong>参数规模动态精简</strong>对外暴露的工具并支持 MCP 扩展；内部工具限定仓库内只读并记录审计；长链路以预算闸、轮数上限与断点续跑收敛，并以 SSE 增量推送进展。离线评测中补充中文关键词后，工具检索 hit@5 由 <strong>25.0% 升至 95.8%</strong>。</li>
+      <li><strong>上下文管理与记忆机制：</strong>针对长对话<strong>上下文膨胀</strong>，保留开头与近期消息，折叠中段历史与较早的工具结果，并以 <strong>BM25</strong> 按当前问题召回相关原文；分别沉淀可编辑的跨项目偏好与仓库学习档案，将偏好与学习状态注入<strong>教学上下文</strong>。重复导入同一仓库直接命中<strong>摘要缓存</strong>，不触发额外模型调用。</li>
+      <li><strong>评测集与回归闭环：</strong>冻结六个仓库的评测集快照，覆盖<strong>对话、出题与工具检索</strong>三类任务，执行器落盘<strong>结构化明细日志</strong>供逐例归因；配套的<strong>配对对照实验</strong>量化评估分段出题、工具预算等改动，以冒烟门槛与自动判定结论阻断回归；基线集 204/204 个适用对话回合成功，86 道候选题 78 道有效、<strong>生成有效率 90.7%</strong>。</li>
+    </ul>
+  </div>
+
+</div>
+</body>
+</html>

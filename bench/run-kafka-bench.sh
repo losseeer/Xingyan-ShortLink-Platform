@@ -37,7 +37,7 @@ step() { printf '\n== %s ==\n' "$1"; }
 step "0. 基线"
 $COMPOSE exec -T kafka /opt/kafka/bin/kafka-topics.sh --bootstrap-server localhost:9092 \
   --describe --topic shortlink-click | sed -n '1p' >> "$REPORT"
-{ echo "- topic：shortlink-click（单分区，KRaft 单节点）"; echo "- 起始 CH 事件数（campaign=$CAMPAIGN）：$(ch_events)"; echo "- 起始 LOG-END-OFFSET：$(log_end_offset)"; } >> "$REPORT"
+{ echo "- topic：shortlink-click（KRaft 单节点，分区数以 --describe 首行为准）"; echo "- 起始 CH 事件数（campaign=$CAMPAIGN）：$(ch_events)"; echo "- 起始 LOG-END-OFFSET：$(log_end_offset)"; } >> "$REPORT"
 BASE_CH=$(ch_events); BASE_OFF=$(log_end_offset)
 
 step "1. 第一段：停 consumer，测生产端堆积吞吐"

@@ -61,6 +61,8 @@ step "2. 写入吞吐（$INSERT_ROWS 行合成，$CHUNK 行一批）"
 insert_chunk() { # insert_chunk <块序号> —— number 加块基址保证 event_id 唯一
   local base=$(($1 * CHUNK))
   chq "INSERT INTO xsl.click_event
+       (event_id, short_code, click_time, ip_hash, user_agent, referer, device_type, os, province, city,
+        channel_id, campaign_id, promoter_id, utm_params, risk_score, is_bot, tenant_id)
        SELECT concat('bench-', toString(number))             AS event_id,
               concat('b', toString(number % 100000))         AS short_code,
               now() - toUInt32(number % 3600)                AS click_time,
